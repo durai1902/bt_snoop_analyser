@@ -2,9 +2,13 @@
 import struct
 from collections import Counter
 
+import pytest
+
 from btsnoop_analyzer.analysis import session
 from btsnoop_analyzer.core.capture import Capture
-from btsnoop_analyzer.profiles import adpcm, atvv_audio
+from btsnoop_analyzer.analysis.issues import PROTOCOL_ERROR, detect
+from btsnoop_analyzer.filters.engine import Context, compile_filter
+from btsnoop_analyzer.profiles import atvv_audio, atvv_frames
 
 
 def independent(path):
@@ -111,13 +115,42 @@ def test_voice_sessions_decode(sample):
         assert abs(audio.seconds - session_.duration) / session_.duration < 0.05
 
 
-def test_voice_nibble_order_matches_frame_headers(sample):
+def test_voice_frame_integrity(sample):
     capture = Capture(sample)
-    voice, = capture.analysis.voice.voices.values()
-    frames, _, _ = atvv_audio.assemble(
-        atvv_audio.collect(capture, voice.sessions[0]), voice.frame_size, voice.chunk_size)
-    for current, following in zip(frames, frames[1:]):
-        _, predictor, index = adpcm.decode(
-            current[6:], int.from_bytes(current[3:5], "big", signed=True), current[5])
-        assert predictor == int.from_bytes(following[3:5], "big", signed=True)
-        assert index == following[5]
+    found = [report for *_, report in atvv_frames.reports(capture)]
+    assert len(found) == 8
+    for report in found:
+        assert report.variant == "shift" and report.continuity >= 0.99
+        assert not report.degraded and not report.odd_sizes and not report.episodes
+    assert not [x for x in detect(capture)
+                if x.category == "Voice" and x.kind == PROTOCOL_ERROR]
+
+
+@pytest.fixture
+def anycon(sample):
+    path = sample.with_name("btsnoop_hci_anycon.bin")
+    if not path.exists():
+        pytest.skip("btsnoop_hci_anycon.bin is not available")
+    return path
+
+
+def test_truncated_frames_capture(anycon):
+    capture = Capture(anycon)
+    found = list(atvv_frames.reports(capture))
+    reports = [report for *_, report in found]
+    assert [len(r.headed()) for r in reports] == [1290, 1294, 1162]
+    assert [len(r.with_status("truncated")) for r in reports] == [19, 13, 11]
+    for r in reports:
+        tail = r.frame_size - 6 * r.chunk_size
+        assert {f.missing for f in r.with_status("truncated")} == {tail}
+        assert not (r.missing_frames or r.with_status("orphan") or r.odd_sizes)
+        assert (r.variant, r.continuity) == ("multiply", 1.0)
+    first = reports[0].with_status("truncated")[0]
+    assert (first.seq, first.packets[0] + 1, first.packets[-1] + 1) == (0x39, 1135, 1140)
+    assert reports[0].frames[first.index + 1].packets[0] + 1 == 1141
+    assert sum(r.sync_matches for r in reports) == 238
+    assert not any(r.sync_mismatches for r in reports)
+    titles = [x.title for x in detect(capture) if x.category == "Voice"]
+    assert not any("stall" in t for t in titles)
+    assert any("smaller than the ATT MTU" in t for t in titles)
+    assert compile_filter("atvv.status == truncated")(Context(capture)).sum() == 43 * 6

@@ -11,6 +11,7 @@ import numpy as np
 from ..analysis import session
 from ..core.timestamps import to_datetime
 from ..decoders import hci
+from ..profiles import atvv_frames
 
 OPERATORS = {"==": operator.eq, "!=": operator.ne, "<": operator.lt, "<=": operator.le,
              ">": operator.gt, ">=": operator.ge}
@@ -63,6 +64,53 @@ class Context:
         self.relative = column(capture.timeline.elapsed) / 1e6
         handles = np.array([c.handle for c in a.tracker.connections] + [-1], dtype=np.int64)
         self.handle = handles[self.connection]  # connection -1 picks the sentinel
+
+
+VOICE_STATUS = ("ok", "truncated", "missing", "orphan", "oversized", "bad_header",
+                "inconsistent", "stall")
+
+
+def _voice_columns(ctx):
+    """(seq, piece, pieces in frame, status bits) per packet, from the frame reports."""
+    if getattr(ctx, "_voice", None) is None:
+        seq, piece, count = (np.full(ctx.size, -1, dtype=np.int64) for _ in range(3))
+        bits = np.zeros(ctx.size, dtype=np.int64)
+        bit = {name: 1 << n for n, name in enumerate(VOICE_STATUS)}
+        for *_, report in atvv_frames.reports(ctx.capture):
+            for frame in report.frames:
+                packets = np.asarray(frame.packets, dtype=np.int64)
+                if frame.seq is not None:
+                    seq[packets] = frame.seq
+                piece[packets] = np.arange(1, len(packets) + 1)
+                count[packets] = len(packets)
+                status = bit[frame.status]
+                if frame.inconsistent:
+                    status = (status & ~bit["ok"]) | bit["inconsistent"]
+                if frame.stalled:
+                    status |= bit["stall"]
+                bits[packets] |= status
+                if frame.gap:
+                    bits[packets[0]] |= bit["missing"]  # the header that follows the gap
+        ctx._voice = seq, piece, count, bits
+    return ctx._voice
+
+
+def _voice_field(n):
+    def select(c):
+        values = _voice_columns(c)[n]
+        return values, values >= 0
+    return _numeric(select)
+
+
+def _voice_status(value):
+    name = value.lower()
+    if name not in VOICE_STATUS:
+        raise FilterError(f"atvv.status is one of: {', '.join(VOICE_STATUS)}")
+
+    def select(c):
+        _, piece, _, bits = _voice_columns(c)
+        return (bits & (1 << VOICE_STATUS.index(name))) != 0, piece >= 0
+    return select
 
 
 def _each(ctx, candidates):
@@ -263,6 +311,10 @@ FIELDS = {
     "frame.time": _time,
     "info": _text(lambda c, i: c.capture.info(i)),
     "data": _data,
+    "atvv.seq": _voice_field(0),
+    "atvv.piece": _voice_field(1),
+    "atvv.frame_pieces": _voice_field(2),
+    "atvv.status": _equality(_voice_status),
 }
 BARE_PROTOCOLS = ("hci", "l2cap", "att", "gatt", "smp", "sdp", "rfcomm", "avdtp", "avctp")
 

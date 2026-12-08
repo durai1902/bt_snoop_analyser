@@ -88,7 +88,7 @@ def test_load_browse_and_navigate(sample, tmp_path):
         window.tabs.setCurrentWidget(window.grid)
     window.show_issues()
     assert window.tabs.currentWidget() is window.tree
-    assert window.tree.rows_model.rowCount() == 4
+    assert window.tree.rows_model.rowCount() == 6
 
     bar, view = window.packets.filter_bar, window.packets
     view.show_all()

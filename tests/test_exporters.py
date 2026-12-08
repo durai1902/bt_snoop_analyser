@@ -120,12 +120,12 @@ def test_sample_exports(sample, tmp_path):
 
     json_exporter.export_issues(capture, issues, tmp_path / "i.json")
     csv_exporter.export_issues(capture, issues, tmp_path / "i.csv")
-    assert len(json.loads((tmp_path / "i.json").read_text())) == 4
+    assert len(json.loads((tmp_path / "i.json").read_text())) == 6
     json_exporter.export_statistics(capture, tmp_path / "s.json")
     csv_exporter.export_statistics(capture, tmp_path / "s.csv")
     html_report.export_report(capture, issues, tmp_path / "r.html")
     report = (tmp_path / "r.html").read_text()
     for heading in ("Capture information", "Packet statistics", "Connection summary",
-                    "GATT summary", "Important events", "Detected issues (4)"):
+                    "GATT summary", "Important events", "Detected issues (6)"):
         assert heading in report
     assert capture.data(ltk_command)[-16:].hex(" ") not in report

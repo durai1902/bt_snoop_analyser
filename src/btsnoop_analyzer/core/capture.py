@@ -6,6 +6,7 @@ from functools import lru_cache
 from ..analysis import session
 from ..decoders import att, hci, l2cap, smp
 from ..decoders.field import Decoded, Field, flatten
+from ..profiles import atvv_frames
 from .timestamps import Timeline, is_valid
 from .reader import DATALINK_H4, PROGRESS_STEP, BtsnoopReader, Cancelled
 
@@ -33,6 +34,7 @@ class Capture:
         except BaseException:
             self.close()
             raise
+        self.voice_reports = {}  # AUDIO_START packet -> atvv_frames.FrameReport
         self.decode = lru_cache(maxsize=2048)(self._decode)
 
     def _build(self, progress, cancelled):
@@ -138,6 +140,8 @@ class Capture:
             if voice and i in voice.messages:
                 note = "" if a.voice_confirmed(a.connection[i]) else " (inferred)"
                 text += f": {voice.messages[i]}{note}"
+            if found := atvv_frames.lookup(self, i):
+                text += f": {atvv_frames.describe(*found)}"
             return text
         if kind == session.SMP and opcode >= 0:
             return smp.code_name(opcode)
@@ -170,6 +174,16 @@ class Capture:
             if acl.children[-1].name == "L2CAP Payload":
                 acl.children.pop()
             layers, more = l2cap.decode(data, 5 if indicator else 4, hint)
+        if found := atvv_frames.lookup(self, i):
+            frame, piece = found[1], found[2]
+            if piece == 1 and frame.seq is not None:
+                # offsets of the ATT value: L2CAP header, then opcode and handle
+                offset = 7 if reassembled else (5 if indicator else 4) + 7
+                group = atvv_frames.header_field(reassembled or data, offset, bool(reassembled))
+                if group:
+                    layers[-1].children.append(group)
+            if text := frame.problem_text:
+                errors.append(f"ATVV frame (inferred): {text}")
         return Decoded(decoded.fields + layers, errors + more, reassembled)
 
     def close(self):

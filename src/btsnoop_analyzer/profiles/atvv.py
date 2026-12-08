@@ -1,8 +1,9 @@
 """Heuristic recognition of Google "ATV Voice over BLE" (ATVV) traffic.
 
-Used only when GATT discovery is absent. Everything reported here is inferred
-from message patterns and must be labelled as such. This module only records
-which packets carry audio; profiles/atvv_audio.py decodes them on demand.
+Everything reported here is inferred from message patterns and must be labelled
+as such. This module runs in the single indexing pass and only records which
+packets belong to each session (no payload copies); profiles/atvv_frames.py
+rebuilds and checks the frames, and profiles/atvv_audio.py decodes them, on demand.
 """
 from array import array
 from dataclasses import dataclass, field
@@ -60,6 +61,10 @@ class Session:
     codec: int | None = None  # from the last MIC_OPEN; None if none was seen
     sample_rate: int | None = DEFAULT_RATE  # None for an unknown codec
     packets: array = field(default_factory=lambda: array("L"))  # audio notifications
+    controls: array = field(default_factory=lambda: array("L"))  # control and TX messages
+    syncs: list = field(default_factory=list)  # (packet, AUDIO_SYNC frame number)
+    frame_size: int | None = None  # CAPS_RESPONSE values in force at AUDIO_START
+    chunk_size: int | None = None
 
 
 @dataclass
@@ -77,12 +82,23 @@ class Voice:
     codec_conflicts: list = field(default_factory=list)
     sessions: list = field(default_factory=list)
     messages: dict = field(default_factory=dict)  # packet -> text
+    oddities: list = field(default_factory=list)  # (packet, what), see AtvvDetector
+
+    @property
+    def streaming(self):
+        """The session in progress, or None."""
+        if self.sessions and self.sessions[-1].stop is None:
+            return self.sessions[-1]
+        return None
 
     def capabilities(self, i, value):
         """Remember what a CAPS_RESPONSE advertises; only the v0.4 layout is understood."""
         v04 = len(value) >= 5 and value[1:3] == b"\x00\x04"
         self.supported = int.from_bytes(value[3:5], "big") if v04 else None
         self.caps_packet = i
+        if v04 and len(value) >= 9:
+            self.frame_size = int.from_bytes(value[5:7], "big")
+            self.chunk_size = int.from_bytes(value[7:9], "big")
 
     @property
     def version_text(self) -> str:
@@ -102,6 +118,10 @@ class AtvvDetector:
                 self._candidate[number] = (handle, i)
         elif handle == voice.tx and value and value[0] in TX:
             voice.messages[i] = TX[value[0]]
+            if voice.streaming:
+                voice.streaming.controls.append(i)
+            elif value[0] == 0x0D:
+                voice.oddities.append((i, "MIC_CLOSE"))
             if value[0] == 0x0C and len(value) >= 3:
                 voice.codec = int.from_bytes(value[1:3], "big")
                 if voice.supported is not None and voice.codec & ~voice.supported:
@@ -121,20 +141,33 @@ class AtvvDetector:
                 voice.messages[i] = CONTROL[0x0B]
                 voice.capabilities(i, value)
             return
-        session = voice.sessions[-1] if voice.sessions else None
-        streaming = session is not None and session.stop is None
+        session = voice.streaming
         if handle == voice.control and value:
-            voice.messages[i] = CONTROL.get(value[0], f"control 0x{value[0]:02X}")
+            text = CONTROL.get(value[0], f"control 0x{value[0]:02X}")
             if value[0] == 0x0B:
                 voice.capabilities(i, value)
             if value[0] == 0x04:  # a start without a stop begins a new session too
+                if session:
+                    voice.oddities.append((i, "AUDIO_START while streaming"))
                 rate = DEFAULT_RATE if voice.codec is None else SAMPLE_RATES.get(voice.codec)
-                voice.sessions.append(Session(i, started_at=timestamp, codec=voice.codec,
-                                              sample_rate=rate))
-            elif value[0] == 0x00 and streaming:
-                session.stop = i
-                session.duration = (timestamp - session.started_at) / 1e6
-        elif streaming:
+                session = Session(i, started_at=timestamp, codec=voice.codec, sample_rate=rate,
+                                  frame_size=voice.frame_size, chunk_size=voice.chunk_size)
+                voice.sessions.append(session)
+            elif value[0] == 0x0A and len(value) >= 3:
+                number = int.from_bytes(value[1:3], "big")
+                text += f", frame 0x{number:04X}"
+                if session:
+                    session.syncs.append((i, number))
+            voice.messages[i] = text
+            if session:
+                session.controls.append(i)
+            if value[0] == 0x00:
+                if session:
+                    session.stop = i
+                    session.duration = (timestamp - session.started_at) / 1e6
+                else:
+                    voice.oddities.append((i, "AUDIO_STOP"))
+        elif session:
             # the last piece of a frame may be tiny, so size only matters for discovery
             if voice.audio is None and len(value) > 8:
                 voice.audio = handle
@@ -142,6 +175,8 @@ class AtvvDetector:
                 session.notifications += 1
                 session.bytes += len(value)
                 session.packets.append(i)
+        elif handle == voice.audio:
+            voice.oddities.append((i, "audio outside a session"))
 
     def role(self, number, handle) -> str:
         voice = self.voices.get(number)

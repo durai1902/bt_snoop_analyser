@@ -7,10 +7,10 @@ from ..analysis import pairing, session
 from ..core.timestamps import format_timestamp
 from ..decoders import att, l2cap, smp
 from ..decoders.uuids import describe
-from ..profiles import atvv
+from ..profiles import atvv, atvv_frames
 from . import issue_nodes
 from . import packet_table as pt
-from .content import AudioSessions, Listing, Packets, Rows, pairs
+from .content import AudioSessions, Frames, Listing, Packets, Rows, pairs
 
 
 def build(view, root):
@@ -274,7 +274,14 @@ def _voice(view, parent):
                           Listing(pairs(rows)))
         view._leaves(node, rows)
         _capabilities(view, node, voice)
-        view._node(node, "Audio Sessions", AudioSessions(number), folder=False)
+        audio = view._node(node, "Audio Sessions", AudioSessions(number))
+        for n, session_ in enumerate(voice.sessions):
+            report = atvv_frames.assemble(view.capture, voice, session_)
+            if report.frames:
+                one = view._node(audio, f"Session {n + 1} (packet {session_.start + 1})",
+                                 AudioSessions(number))
+                view._node(one, f"Frames ({len(report.headed())})", Frames(number, n),
+                           folder=False)
 
 
 def _capabilities(view, parent, voice):

@@ -22,6 +22,13 @@ class AudioSessions:
 
 
 @dataclass
+class Frames:
+    """Right panel shows the voice frames of one session."""
+    connection: int
+    session: int
+
+
+@dataclass
 class Packets:
     """Right panel shows a packet table."""
     packets: object

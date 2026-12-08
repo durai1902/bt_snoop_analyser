@@ -75,6 +75,8 @@ def test_sample_findings(sample):
     capture = Capture(sample)
     found = {i.title: i for i in detect(capture)}
     assert set(found) == {"Indication not confirmed", "Slow ATT responses (4)",
+                          "Control message with no active stream: MIC_CLOSE (8)",
+                          "Control message with no active stream: AUDIO_STOP (8)",
                           "MTU stayed at the minimum", "ATT error: Attribute Not Found (1)"}
     unconfirmed = found["Indication not confirmed"]
     assert (unconfirmed.packet, unconfirmed.severity, unconfirmed.kind) == (

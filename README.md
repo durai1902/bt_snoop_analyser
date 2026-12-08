@@ -68,6 +68,37 @@ characteristic (v0.4 layout only; other bytes are shown as not decoded). If MIC_
 for a sampling rate that CAPS_RESPONSE did not advertise, Issue Analysis reports a
 *Voice sampling rate conflict*.
 
+### Voice frame checks
+
+Frames are rebuilt from the audio notifications using the sizes in CAPS_RESPONSE. Each
+frame starts at its own header, so one lost piece never shifts the frames after it.
+*Issue Analysis → Voice Issues* reports, per session:
+
+| Class | Findings |
+|---|---|
+| Protocol error | truncated, missing or oversized frames; data without a frame header; unexpected notification size; duplicate or out-of-order sequence; invalid header; AUDIO_SYNC not matching the sequence |
+| Heuristic | payload inconsistent with the next frame's state; decoder variant not recognised; stream stall or backlog; no AUDIO_STOP; control message or audio with no active stream |
+| Info | notifications smaller than the ATT MTU allows |
+
+"Not received by the host" does not say where data was lost: the remote, the controller
+or the snoop log can each be the cause.
+
+*Audio Sessions → Session n → Frames* lists every frame, with a *Problems only* toggle. The
+session table shows truncated and missing counts, lost audio, drift and status; the
+Packets tab names each frame piece; BitRate View has a *Voice issues* lane; and filters
+such as `atvv.status == truncated` select the affected packets.
+
+**Decoder variants.** Remotes round the ADPCM step difference in one of two ways, `shift`
+or `multiply`. The variant is chosen per session by checking which one ends each frame in
+the state the next header declares.
+
+**Limits.** v0.4 only. Payload corruption is only checked between complete, consecutive
+frames, and a few bad frames in a very short session can make the variant "not
+recognised", which also disables playback of that session. Playback fills truncated and
+missing audio with silence (shaded on the waveform); after a piece lost from the middle
+of a frame the rest of that frame decodes wrongly. Stalls are measured against the first
+frame's arrival.
+
 For ATV voice remotes, *Tree → GATT Analysis → Voice (ATVV, inferred) → Audio Sessions*
 plays each voice session, shows its waveform and saves it as 16-bit mono WAV.
 *File → Export → Voice sessions (WAV)* writes one file per session into a folder.

@@ -11,13 +11,13 @@ from dataclasses import dataclass, field
 
 from ..decoders import att, hci, l2cap, smp
 from ..decoders.hci_names import LE_SUBEVENTS, error_name, event_name, opcode_name
-from ..profiles import atvv
+from ..profiles import atvv, atvv_frames
 from . import session
 
 ERROR, WARNING, INFO = "Error", "Warning", "Info"
 PROTOCOL_ERROR, FAILURE, HEURISTIC = "Protocol error", "Reported failure", "Heuristic"
 CATEGORIES = {"Connection": "Connection Issues", "Pairing": "Pairing Issues",
-              "GATT": "GATT Issues", "Protocol": "Protocol Errors", "Timing": "Timing Anomalies"}
+              "GATT": "GATT Issues", "Protocol": "Protocol Errors", "Timing": "Timing Anomalies", "Voice": "Voice Issues"}
 
 ATT_TIMEOUT = 30.0  # Core Vol 3 Part F 3.3.3
 SMP_TIMEOUT = 30.0
@@ -71,7 +71,7 @@ class Detector:
     def run(self):
         if len(self.capture):
             for rule in (self.connections, self.commands, self.pairing, self.transactions,
-                         self.att_errors, self.repeats, self.voice_codecs, self.malformed, self.unknown, self.drops,
+                         self.att_errors, self.repeats, self.voice_codecs, self.voice_frames, self.malformed, self.unknown, self.drops,
                          self.clock):
                 rule()
         order = {ERROR: 0, WARNING: 1, INFO: 2}
@@ -331,7 +331,7 @@ class Detector:
                 asked, offered = atvv.codec_names(codec), atvv.codec_names(supported)
                 basis = ("confirmed by discovery" if self.a.voice_confirmed(number)
                          else "inferred from message patterns")
-                self.add("GATT", WARNING, HEURISTIC,
+                self.add("Voice", WARNING, HEURISTIC,
                          f"Voice sampling rate conflict ({len(found)})",
                          [p for pair in found for p in pair],
                          f"MIC_OPEN asked for {asked}, but CAPS_RESPONSE advertised only "
@@ -342,6 +342,146 @@ class Detector:
                           "Check how the host chooses the codec for MIC_OPEN",
                           "Play a session: a wrong rate sounds twice too fast or too slow"],
                          number)
+
+    def _voice_add(self, severity, kind, title, packets, description, evidence, number,
+                   steps=("Compare with an air trace or a log from the remote",
+                          "Repeat the capture to see whether it recurs")):
+        basis = ("confirmed by discovery" if self.a.voice_confirmed(number)
+                 else "not confirmed by discovery")
+        self.add("Voice", severity, kind, title, packets,
+                 f"{description} Inferred from ATVV message patterns (service {basis}).",
+                 evidence[:20], list(steps), number)
+
+    def voice_frames(self):
+        for number, voice in sorted(self.a.voice.voices.items()):
+            noted = False
+            for n, s in enumerate(voice.sessions):
+                report = atvv_frames.assemble(self.capture, voice, s)
+                if report.error:
+                    continue
+                self._voice_session(number, n + 1, s, report)
+                mtu = self.a.tracker.connections[number].mtu
+                if not noted and mtu and report.chunk_size < mtu - 3 and s.packets:
+                    noted = True
+                    self._voice_add(
+                        INFO, HEURISTIC, "Voice notifications smaller than the ATT MTU allows",
+                        [s.packets[0]],
+                        f"Notifications use bytes_per_char from CAPS_RESPONSE "
+                        f"({report.chunk_size} bytes), although the ATT MTU of {mtu} allows "
+                        f"{mtu - 3}. This is not an error.", [self.at(s.packets[0])], number,
+                        ("No action needed unless throughput matters",))
+            odd = defaultdict(list)
+            for i, what in voice.oddities:
+                odd[what].append(i)
+            for what, packets in odd.items():
+                title = ("Voice audio outside a session" if what == "audio outside a session"
+                         else "Control message with no active stream" if what.startswith("MIC")
+                         or what == "AUDIO_STOP" else None)
+                if title:
+                    self._voice_add(
+                        WARNING, HEURISTIC, f"{title}: {what} ({len(packets)})", packets,
+                        f"{what} was seen while no voice stream was active.",
+                        [self.at(i) for i in packets], number)
+
+    def _voice_session(self, number, ordinal, s, report):
+        def add(severity, kind, name, found, description):
+            """found: (packet or packets, evidence line) for each occurrence."""
+            if not found:
+                return
+            packets = [p for where, _ in found
+                       for p in (where if isinstance(where, list) else [where])]
+            self._voice_add(severity, kind, f"{name} ({len(found)}), session {ordinal}",
+                            packets, description,
+                            [text for _, text in found], number)
+
+        def frames(status):
+            return report.with_status(status)
+
+        truncated = frames(atvv_frames.TRUNCATED)
+        if truncated:
+            details = [self._truncation(report, f) for f in truncated[:20]]
+            add(ERROR, PROTOCOL_ERROR, "Truncated voice frames",
+                [(f.packets, details[k] if k < 20 else "") for k, f in enumerate(truncated)],
+                f"{details[0]} BLE link-layer retransmission makes loss over the air unlikely, "
+                "so the data was probably not queued by the remote, but the controller or the "
+                "snoop log can also lose it.")
+        add(ERROR, PROTOCOL_ERROR, "Missing voice frames",
+            [(f.packets[0], f"{f.gap} frame(s) before 0x{f.seq:04X}, {self.at(f.packets[0])}")
+             for f in report.frames if f.gap],
+            f"{report.missing_frames} frame(s) in the sequence were not received by the host."
+            + (f" AUDIO_SYNC confirms it: {report.sync_gaps[0][1]}." if report.sync_gaps else ""))
+        add(ERROR, PROTOCOL_ERROR, "Voice data without frame header",
+            [(f.packets, f"{len(f.packets)} piece(s), {f.received} bytes, "
+                         f"{self.at(f.packets[0])}") for f in frames(atvv_frames.ORPHAN)],
+            "Audio data arrived whose frame header was not received by the host.")
+        add(ERROR, PROTOCOL_ERROR, "Oversized voice frame",
+            [(f.packets, f"frame 0x{f.seq:04X}: {f.received} of {report.frame_size} bytes, "
+                         f"{self.at(f.packets[0])}") for f in frames(atvv_frames.OVERSIZED)],
+            "More data than the declared frame size arrived before the next header.")
+        add(ERROR, PROTOCOL_ERROR, "Unexpected voice notification size",
+            [(i, f"{length} bytes, {why}, {self.at(i)}") for i, length, why in report.odd_sizes],
+            f"Notification sizes should follow a {report.frame_size}-byte frame sent in "
+            f"pieces of {report.chunk_size}.")
+        add(ERROR, PROTOCOL_ERROR, "Duplicate / out-of-order voice sequence",
+            [(i, f"{text}, {self.at(i)}") for i, text in report.sequence_errors],
+            "Frame sequence numbers did not increase.")
+        add(ERROR, PROTOCOL_ERROR, "Invalid voice frame header",
+            [(f.packets, f"frame 0x{f.seq:04X}: step index {f.step}, {self.at(f.packets[0])}")
+             for f in frames(atvv_frames.BAD_HEADER)],
+            "A frame header holds a step index above 88.")
+        add(ERROR, PROTOCOL_ERROR, "AUDIO_SYNC does not match frame sequence",
+            [(i, f"{text}, {self.at(i)}") for i, text in report.sync_mismatches],
+            "AUDIO_SYNC should name the sequence number of the next frame header.")
+        add(WARNING, HEURISTIC, "Voice payload inconsistent with next frame state",
+            [(f.packets, f"frame 0x{f.seq:04X}, {self.at(f.packets[0])}")
+             for f in report.inconsistent],
+            "Decoding a complete frame did not end in the state of the next header; its bytes "
+            "may be corrupted.")
+        if report.unrecognised:
+            add(WARNING, HEURISTIC, "ADPCM variant not recognised",
+                [(s.start, f"best match {report.continuity:.0%}, {self.at(s.start)}")],
+                "Neither known decoder variant follows the frame headers, so the payload was "
+                "not checked and the session is not played.")
+        for kind, name, text in (
+                ("stall", "Voice stream stall", "behind"),
+                ("backlog", "Voice backlog", "ahead of")):
+            found = [e for e in report.episodes if e.kind == kind]
+            add(WARNING, HEURISTIC, name,
+                [(e.packet, f"peak {e.peak:.0f} ms from {self.at(e.packet)}") for e in found],
+                f"Frames arrived {text} the nominal frame rate."
+                + (f" Total session drift {report.drift_ms:+.0f} ms."
+                   if report.drift_ms is not None else ""))
+        if s.stop is None:
+            add(WARNING, HEURISTIC, "Voice session without AUDIO_STOP",
+                [(s.start, f"AUDIO_START {self.at(s.start)}")],
+                "No AUDIO_STOP was received by the host for this session.")
+
+    def _truncation(self, report, frame):
+        following = next((f for f in report.frames[frame.index + 1:]
+                          if f.status != atvv_frames.ORPHAN), None)
+        last = frame.packets[-1]
+        stop = following.packets[0] if following else None
+        drops = self.capture.reader.drops
+        end = stop if stop is not None else last
+        dropped = drops[end] - (drops[frame.packets[0] - 1] if frame.packets[0] else 0)
+        tail = report.frame_size - (report.pieces_per_frame - 1) * report.chunk_size
+        what = (f"the last piece ({tail} bytes) was"
+                if frame.problem_text.startswith("frame truncated: tail")
+                else f"{frame.missing} bytes were")
+        until = (f"before frame 0x{following.seq:04X} at packet {stop + 1}" if following
+                 else "before the session ended")
+        sequence = ("" if following is None else
+                    " Sequence continues without a gap." if following.seq == (frame.seq + 1) & 0xFFFF
+                    else " The sequence does not continue directly.")
+        samples = frame.missing * 2
+        lost = (f" ({samples * 1000 / report.sample_rate:g} ms at "
+                f"{report.sample_rate / 1000:g} kHz)" if report.sample_rate else "")
+        between = ("-" if stop is None else "none" if stop == last + 1
+                   else f"{stop - last - 1} (packets {last + 2}-{stop})")
+        return (f"Frame seq 0x{frame.seq:04X} (packets {frame.packets[0] + 1}-{last + 1}): "
+                f"{frame.received} of {report.frame_size} bytes; {what} not received by the "
+                f"host {until}.{sequence} Audio lost: {samples} samples{lost}. "
+                f"Record drops in range: {dropped}. Packets between: {between}.")
 
     # -- container and structure -------------------------------------------
     def _structural_errors(self):

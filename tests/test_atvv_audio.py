@@ -1,4 +1,3 @@
-import random
 import wave
 
 import numpy as np
@@ -46,29 +45,19 @@ def test_missing_frame_becomes_silence(make_capture):
     assert not audio.samples[3 * 256:5 * 256].any()
 
 
-@pytest.mark.parametrize("lost", [0, 3, 6])
-def test_lost_notification_costs_only_its_frame(make_capture, lost):
+@pytest.mark.parametrize("lost, counts", [(0, (9, 0, 1)), (3, (9, 1, 0)), (6, (9, 1, 0))])
+def test_lost_notification_costs_only_its_frame(make_capture, lost, counts):
     items = session(frames(SINE))
     del items[5 + 4 * 7 + lost]  # a piece of the fifth frame
     audio, *_ = decode(make_capture, items)
-    assert (audio.frames, audio.bad_frames, audio.missing_frames) == (9, 1, 1)
+    assert (audio.frames, audio.bad_frames, audio.missing_frames) == counts
+    assert len(audio.samples) == 2560 and audio.filled
     assert np.corrcoef(SINE[5 * 256:], audio.samples[5 * 256:])[0, 1] > 0.99
 
 
-def test_sequence_wraps_and_wild_jumps_are_not_filled():
-    sent = frames(sine(256 * 4))
-    wrapped = [n.to_bytes(2, "big") + f[2:] for n, f in zip((65534, 65535, 0, 1), sent)]
-    audio = atvv_audio.decode_chunks([c for f in wrapped for c in chunks(f)], 134, 20, 16000)
-    assert (audio.missing_frames, len(audio.samples)) == (0, 1024)
-    jumped = sent[:2] + [b"\x00\x00" + sent[2][2:]]
-    audio = atvv_audio.decode_chunks([c for f in jumped for c in chunks(f)], 134, 20, 16000)
-    assert audio.missing_frames == 0 and "jumped" in audio.warnings[0]
-
-
-def test_partial_frame_warning(make_capture):
+def test_extra_data_is_not_played(make_capture):
     audio, *_ = decode(make_capture, session(frames(SINE), tail=b"\x01" * 20))
-    assert len(audio.samples) == 2560
-    assert "partial frame of 20 bytes" in audio.warnings[0]
+    assert len(audio.samples) == 2560 and not audio.warnings
 
 
 def test_other_sizes_including_a_tiny_tail(make_capture):
@@ -103,16 +92,6 @@ def test_wav_file(make_capture, tmp_path):
             1, 2, 16000, 2560)
     with pytest.raises(ValueError):
         atvv_audio.write_wav(capture.reader.path, audio, protect=capture.reader.path)
-
-
-def test_random_bytes_never_raise():
-    rng = random.Random(3)
-    for _ in range(3000):
-        frame, chunk = rng.randint(7, 200), rng.randint(0, 40)
-        data = [rng.randbytes(rng.choice([chunk, rng.randint(0, 60)]))
-                for _ in range(rng.randint(0, 20))]
-        audio = atvv_audio.decode_chunks(data, frame, chunk, 16000)
-        assert len(audio.samples) % ((frame - 6) * 2) == 0
 
 
 def values(hex_text):

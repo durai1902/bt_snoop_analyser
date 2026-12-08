@@ -77,7 +77,9 @@ def test_voice_basis_follows_discovery(make_capture):
         discovery += [att(OUT, "080100ffff0328"), att(IN, "0915" + entry.hex())]
     capture = load(make_capture, items[:1] + discovery + items[1:])
     assert capture.analysis.voice_confirmed(0)
-    assert not any("(inferred)" in capture.info(i) for i in range(len(capture)))
+    # frame boundaries stay "inferred"; only the service itself is confirmed by discovery
+    assert not any("(inferred)" in capture.info(i) for i in range(len(capture))
+                   if "ATVV frame" not in capture.info(i))
 
 
 def test_bad_timestamps_and_clock_steps(make_capture):

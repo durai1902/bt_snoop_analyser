@@ -15,7 +15,8 @@ from . import packet_table as pt
 from . import issue_nodes, protocol_nodes, statistics_nodes
 from .audio_panel import AudioPanel
 from .common import Table, mono_font
-from .content import AudioSessions, Listing, Packets, Rows, number as _number, pairs as _pairs
+from .frames_panel import FramesPanel
+from .content import AudioSessions, Frames, Listing, Packets, Rows, number as _number, pairs as _pairs
 from .rows_model import RowsModel
 
 NODE_ROLE = Qt.ItemDataRole.UserRole
@@ -66,6 +67,9 @@ class TreeTab(QSplitter):
         self.audio = AudioPanel()
         self.audio.packet_activated.connect(self.packet_activated)
         self.details.addWidget(self.audio)
+        self.frames = FramesPanel()
+        self.frames.packet_activated.connect(self.packet_activated)
+        self.details.addWidget(self.frames)
 
         self.addWidget(self.tree)
         self.addWidget(self.details)
@@ -209,6 +213,10 @@ class TreeTab(QSplitter):
             self.audio.set_content(self.capture, content.connection)
             self.details.setCurrentWidget(self.audio)
             status += "    select a session to play or save it"
+        elif isinstance(content, Frames):
+            self.frames.set_content(self.capture, content.connection, content.session)
+            self.details.setCurrentWidget(self.frames)
+            status += f"    {self.frames.model.rowCount()} frames (inferred)"
         else:
             self.text.setPlainText("\n".join(content.lines) if content else "")
             self.details.setCurrentIndex(0)

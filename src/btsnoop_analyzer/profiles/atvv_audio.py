@@ -1,8 +1,10 @@
-"""Reassemble and decode the audio of one inferred ATVV session. Never raises on bad input.
+"""Decode the audio of one inferred ATVV session. Never raises on bad input.
 
-Only v0.4 (ADPCM, 6-byte frame header) is decoded. v1.0 uses a different framing
-that has not been verified against real traffic, so it is reported as not
-decodable rather than guessed at.
+Frames come from atvv_frames. Truncated frames are decoded as far as they were
+received and padded with silence, missing frames become silence, and data without
+a frame header is never decoded. Only v0.4 is decoded; v1.0 uses a framing that
+has not been verified against real traffic, and a session whose decoder variant
+cannot be matched to its frame headers is reported as not decodable.
 """
 import os
 import wave
@@ -12,12 +14,11 @@ from pathlib import Path
 import numpy as np
 
 from ..decoders import att
-from . import adpcm
+from . import adpcm, atvv_frames
 from .atvv import DEFAULT_RATE
 
-SUPPORTED_VERSION = 0x0004
-MAX_FRAME = 4096
-MAX_GAP_SECONDS = 30  # a longer jump in sequence numbers is not filled with silence
+SUPPORTED_VERSION = atvv_frames.SUPPORTED_VERSION
+MAX_GAP_SECONDS = 30  # a longer gap is not filled with silence
 
 
 @dataclass
@@ -26,7 +27,8 @@ class DecodedAudio:
     sample_rate: int = DEFAULT_RATE
     frames: int = 0  # complete frames received
     missing_frames: int = 0  # replaced by silence
-    bad_frames: int = 0  # broken by lost pieces or an invalid header
+    bad_frames: int = 0  # truncated or with an invalid header
+    filled: list = field(default_factory=list)  # (first, end) samples filled with silence
     warnings: list = field(default_factory=list)
     error: str = ""  # why the session cannot be decoded at all
 
@@ -39,108 +41,98 @@ class DecodedAudio:
         return len(self.samples) / self.sample_rate
 
 
+@dataclass
+class Plan:
+    """What to decode, copied out of the capture so a worker never touches the mmap."""
+    sample_rate: int
+    variant: str
+    samples_per_frame: int
+    steps: list = field(default_factory=list)  # (missing before, payload or None, state)
+    counts: tuple = (0, 0, 0)  # complete, missing, bad
+    warnings: list = field(default_factory=list)
+
+
 def problem(voice, session) -> str:
-    """Why this session cannot be decoded, or ""."""
+    """Why this session cannot be decoded, or "". Cheap: does not look at the frames."""
     if voice.version != SUPPORTED_VERSION:
         return f"not decodable (ATVV version {voice.version_text})"
     if session.sample_rate is None:
         return f"not decodable (unknown codec 0x{session.codec:04X})"
-    if not voice.frame_size or not adpcm.HEADER < voice.frame_size <= MAX_FRAME:
-        return f"not decodable (declared frame size {voice.frame_size})"
+    size = session.frame_size
+    if not size or not adpcm.HEADER < size <= atvv_frames.MAX_FRAME:
+        return f"not decodable (declared frame size {size})"
     if not session.packets:
         return "no audio notifications"
     return ""
 
 
-def collect(capture, session) -> list[bytes]:
-    """The notification values of a session, copied out of the capture."""
-    return [att.value_of(capture.analysis.payload(i)) for i in session.packets]
+def collect(capture, voice, session) -> Plan:
+    report = atvv_frames.assemble(capture, voice, session)
+    plan = Plan(session.sample_rate, report.variant or "shift", report.samples_per_frame)
+    most = MAX_GAP_SECONDS * session.sample_rate // max(1, report.samples_per_frame)
+    for frame in report.headed():
+        payload = None
+        if frame.status != atvv_frames.BAD_HEADER:
+            data = b"".join(att.value_of(capture.analysis.payload(i)) for i in frame.packets)
+            payload = data[adpcm.HEADER:report.frame_size]
+        gap = frame.gap
+        if gap > most:
+            gap = 0
+            plan.warnings.append(f"a gap before frame 0x{frame.seq:04X} was not filled")
+        plan.steps.append((gap, payload, frame.predictor, frame.step))
+    truncated = len(report.with_status(atvv_frames.TRUNCATED))
+    bad = truncated + len(report.with_status(atvv_frames.BAD_HEADER))
+    plan.counts = (len(report.headed()) - bad, report.missing_frames, bad)
+    if report.unrecognised:
+        plan.warnings.append("unrecognised")
+    elif report.variant is None and plan.steps:
+        plan.warnings.append("decoder variant not verified (too few consecutive frames)")
+    if bad:
+        plan.warnings.append(f"{bad} damaged frame(s), missing samples are silent")
+    if report.missing_frames:
+        plan.warnings.append(f"{report.missing_frames} missing frame(s) replaced by silence")
+    if orphans := report.with_status(atvv_frames.ORPHAN):
+        plan.warnings.append(f"{len(orphans)} block(s) of data without a header were skipped")
+    return plan
 
 
-def assemble(chunks, frame_size, chunk_size) -> tuple[list, int, int]:
-    """Cut notification values into frames: (frames, broken frames, leftover bytes).
+def render(plan: Plan) -> DecodedAudio:
+    result = DecodedAudio(sample_rate=plan.sample_rate)
+    if "unrecognised" in plan.warnings:
+        result.error = "not decodable (ADPCM variant not recognised)"
+        return result
+    result.frames, result.missing_frames, result.bad_frames = plan.counts
+    result.warnings = list(plan.warnings)
+    pieces, position = [], 0
 
-    When a frame ends in a shorter piece (134 = 6 x 20 + 14), that piece marks the
-    boundary, so one lost notification costs one frame instead of shifting all the
-    later cuts. Otherwise the values are simply concatenated and cut.
-    """
-    tail = frame_size % chunk_size if chunk_size else 0
-    marked = bool(tail) and chunk_size < frame_size and all(len(c) <= chunk_size for c in chunks)
-    frames, broken, buffer = [], 0, bytearray()
-    if not marked:
-        for chunk in chunks:
-            buffer += chunk
-            while len(buffer) >= frame_size:
-                frames.append(bytes(buffer[:frame_size]))
-                del buffer[:frame_size]
-        return frames, broken, len(buffer)
-    body = frame_size - tail
-    for chunk in chunks:
-        if len(chunk) == chunk_size:
-            if len(buffer) >= body:  # the closing piece never arrived
-                broken += 1
-                buffer.clear()
-            buffer += chunk
-        else:
-            buffer += chunk
-            if len(buffer) == frame_size:
-                frames.append(bytes(buffer))
+    def silence(count):
+        nonlocal position
+        if count > 0:
+            if result.filled and result.filled[-1][1] == position:
+                result.filled[-1] = (result.filled[-1][0], position + count)
             else:
-                broken += 1
-            buffer.clear()
-    return frames, broken, len(buffer)
+                result.filled.append((position, position + count))
+            pieces.append(np.zeros(count, np.int16))
+            position += count
 
-
-def _timeline(frames, max_gap):
-    """Yield (frames of silence to insert first, frame, warning) using sequence numbers."""
-    expected = None
-    for frame in frames:
-        sequence = int.from_bytes(frame[:2], "big")
-        gap, warning = 0, ""
-        if expected is not None:
-            gap = (sequence - expected) & 0xFFFF
-            if gap > max_gap:
-                gap, warning = 0, f"sequence jumped to {sequence}; no silence inserted"
-        expected = (sequence + 1) & 0xFFFF
-        yield gap, frame, warning
-
-
-def decode_chunks(chunks, frame_size, chunk_size, sample_rate, decode_audio=True) -> DecodedAudio:
-    """decode_audio=False only counts frames, which is much faster."""
-    result = DecodedAudio(sample_rate=sample_rate)
-    frames, result.bad_frames, leftover = assemble(chunks, frame_size, chunk_size)
-    result.frames = len(frames)
-    samples_per_frame = (frame_size - adpcm.HEADER) * 2
-    silence = np.zeros(samples_per_frame, np.int16)
-    pieces = []
-    for gap, frame, warning in _timeline(frames, MAX_GAP_SECONDS * sample_rate // samples_per_frame):
-        result.missing_frames += gap
-        if warning:
-            result.warnings.append(warning)
-        if frame[5] >= len(adpcm.STEPS):
-            result.bad_frames += 1
-            if decode_audio:
-                pieces += [silence] * (gap + 1)
-        elif decode_audio:
-            pieces += [silence] * gap
-            pieces.append(adpcm.decode_frame(frame[:adpcm.HEADER], frame[adpcm.HEADER:]))
+    for gap, payload, predictor, step in plan.steps:
+        silence(gap * plan.samples_per_frame)
+        decoded = 0
+        if payload is not None:
+            samples = adpcm.decode_frame(payload, predictor, step, plan.variant)[0]
+            pieces.append(samples)
+            decoded = len(samples)
+            position += decoded
+        silence(plan.samples_per_frame - decoded)
     if pieces:
         result.samples = np.concatenate(pieces)
-    if leftover:
-        result.warnings.append(f"trailing partial frame of {leftover} bytes was not decoded")
-    if result.bad_frames:
-        result.warnings.append(f"{result.bad_frames} damaged frame(s)")
-    if result.missing_frames:
-        result.warnings.append(f"{result.missing_frames} missing frame(s) replaced by silence")
     return result
 
 
-def decode_session(capture, voice, session, decode_audio=True) -> DecodedAudio:
+def decode_session(capture, voice, session) -> DecodedAudio:
     if error := problem(voice, session):
         return DecodedAudio(sample_rate=session.sample_rate or DEFAULT_RATE, error=error)
-    result = decode_chunks(collect(capture, session), voice.frame_size, voice.chunk_size,
-                           session.sample_rate, decode_audio)
-    return annotate(result, session)
+    return annotate(render(collect(capture, voice, session)), session)
 
 
 def annotate(result, session) -> DecodedAudio:

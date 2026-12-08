@@ -7,7 +7,7 @@ from PySide6.QtCore import QSignalBlocker, Qt, QThread, Signal
 from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QLabel, QMessageBox, QPushButton,
                                QSlider, QSplitter, QVBoxLayout, QWidget)
 
-from ..profiles import atvv_audio
+from ..profiles import atvv_audio, atvv_frames
 from .audio_player import Player, unavailable
 from .charts import BLUE, INK, plot_widget
 from .common import Table
@@ -15,8 +15,10 @@ from .content import Rows
 from .rows_model import RowsModel
 
 HEADERS = ("#", "Start", "Stop", "Seconds", "Notifications", "Bytes", "Codec", "Sample rate",
-           "Frames", "Missing frames")
+           "Frames", "Truncated", "Missing", "Lost (ms)", "Variant", "Continuity (%)",
+           "Drift (ms)", "Status")
 CODECS = {0x0001: "ADPCM 8 kHz", 0x0002: "ADPCM 16 kHz"}
+MAX_SHADED = 500
 THREAD_BYTES = 16_000  # larger sessions take over ~100 ms to decode and count
 INFERRED = ("Voice audio, inferred from ATVV message patterns "
             "(no GATT discovery confirms what these attributes are)")
@@ -39,18 +41,29 @@ class Decoder(QThread):
     """Decodes from copied bytes, so the capture may be closed meanwhile."""
     decoded = Signal(object, object)  # key, DecodedAudio
 
-    def __init__(self, key, chunks, voice, session, parent=None):
+    def __init__(self, key, plan, voice, session, parent=None):
         super().__init__(parent)
-        self.key, self.chunks, self.voice, self.session = key, chunks, voice, session
+        self.key, self.plan, self.voice, self.session = key, plan, voice, session
 
     def run(self):
         try:
-            audio = atvv_audio.decode_chunks(self.chunks, self.voice.frame_size,
-                                             self.voice.chunk_size, self.session.sample_rate)
-            atvv_audio.annotate(audio, self.session)
+            audio = atvv_audio.annotate(atvv_audio.render(self.plan), self.session)
         except Exception as exc:  # report instead of leaving the panel waiting
             audio = atvv_audio.DecodedAudio(error=f"decoding failed: {exc}")
         self.decoded.emit(self.key, audio)
+
+
+def frame_columns(report):
+    """The integrity columns of the session table."""
+    if report.error:
+        return (None,) * 7 + ("-",)
+    return (len(report.headed()), len(report.with_status(atvv_frames.TRUNCATED)),
+            report.missing_frames,
+            None if report.lost_ms is None else round(report.lost_ms, 2),
+            report.variant or ("not recognised" if report.unrecognised else "-"),
+            None if report.continuity is None else round(report.continuity * 100, 1),
+            None if report.drift_ms is None else round(report.drift_ms, 1),
+            "Degraded" if report.degraded else "OK")
 
 
 class AudioPanel(QWidget):
@@ -64,6 +77,7 @@ class AudioPanel(QWidget):
         self.audio = None  # DecodedAudio of the current session
         self._cache = {}  # (connection number, session index) -> DecodedAudio
         self._workers = set()
+        self.shading = []
         self.player = Player(self)
 
         self.title = title = QLabel()
@@ -140,8 +154,7 @@ class AudioPanel(QWidget):
         self.title.setToolTip(basis)
         rows = []
         for n, s in enumerate(self.voice.sessions):
-            info = atvv_audio.decode_session(capture, self.voice, s, decode_audio=False)
-            counts = (info.frames, info.missing_frames) if info.decodable else (None, None)
+            counts = frame_columns(atvv_frames.assemble(capture, self.voice, s))
             rows.append((s.start, n + 1, s.start + 1, None if s.stop is None else s.stop + 1,
                          None if s.duration is None else round(s.duration, 3), s.notifications,
                          s.bytes, codec_text(s),
@@ -163,6 +176,7 @@ class AudioPanel(QWidget):
     def _clear(self):
         self.current = self.audio = None
         self.curve.setData([], [])
+        self._shade([], 1)
         self.playhead.setPos(0)
         self.slider.setRange(0, 0)
         self.time.setText("00:00 / 00:00")
@@ -191,8 +205,8 @@ class AudioPanel(QWidget):
             self._show(key, atvv_audio.decode_session(self.capture, self.voice, session))
         else:
             self.status.setText("Decoding…")
-            worker = Decoder(key, atvv_audio.collect(self.capture, session), self.voice, session,
-                             self)
+            plan = atvv_audio.collect(self.capture, self.voice, session)
+            worker = Decoder(key, plan, self.voice, session, self)
             worker.decoded.connect(self._decoded)
             worker.finished.connect(lambda w=worker: self._workers.discard(w))
             self._workers.add(worker)
@@ -213,6 +227,7 @@ class AudioPanel(QWidget):
         if audio.decodable and (reason := unavailable(audio.sample_rate)):
             notes.append(f"Playback disabled. {reason}")
         self.status.setText("; ".join(notes) or "Ready")
+        self._shade(audio.filled, audio.sample_rate)
         if len(audio.samples):
             step = 1 / audio.sample_rate
             self.curve.setData(x=np.arange(len(audio.samples)) * step, y=audio.samples)
@@ -220,6 +235,18 @@ class AudioPanel(QWidget):
             self.slider.setRange(0, int(audio.seconds * 1000))
             self._show_position(0)
         self._buttons()
+
+    def _shade(self, filled, rate):
+        """Mark the stretches that were filled with silence."""
+        for region in self.shading:
+            self.wave.removeItem(region)
+        self.shading = []
+        for first, end in filled[:MAX_SHADED]:
+            region = pg.LinearRegionItem((first / rate, end / rate), movable=False,
+                                         brush=pg.mkBrush(235, 104, 52, 70),
+                                         pen=pg.mkPen(235, 104, 52, 160))
+            self.wave.addItem(region, ignoreBounds=True)
+            self.shading.append(region)
 
     # -- playback -------------------------------------------------------------
     def _has_audio(self):

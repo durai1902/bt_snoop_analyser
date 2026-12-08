@@ -5,12 +5,28 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QHBoxLayout, QLabel, QPushButton,
                                QSplitter, QVBoxLayout, QWidget)
 
+from ..profiles import atvv_frames
 from .charts import BLUE, INK, ORANGE, TOTAL, plot_widget
 
 INTERVALS = (0.01, 0.1, 0.5, 1.0, 5.0, 10.0, 60.0)
 UNITS = ("bytes/s", "bits/s", "packets/s")
 # Total is a wide pale underlay, so the In and Out lines stay visible on top of it
 SERIES = (("In", BLUE, 2, 2), ("Out", ORANGE, 2, 1), ("Total", TOTAL, 7, 0))
+
+
+VOICE_LANE = "Voice issues"
+
+
+def voice_events(capture):
+    """(packet, text) for each damaged or late voice frame."""
+    found = []
+    for *_, report in atvv_frames.reports(capture):
+        for frame in report.frames:
+            text = frame.problem_text or ("voice stream stall" if frame.stalled else "")
+            if text:
+                found.append((frame.packets[0], f"{text} (inferred)"))
+        found += [(i, f"{text} (inferred)") for i, text in report.sync_mismatches]
+    return found
 
 
 class BitRateView(QWidget):
@@ -110,9 +126,14 @@ class BitRateView(QWidget):
         self.select.setChecked(False)
         events = statistics.capture.analysis.tracker.events
         categories = list(dict.fromkeys(e.category for e in events))
+        points = [(e.packet, e.category, e.text) for e in events]
+        voice = voice_events(statistics.capture)
+        if voice:
+            categories.append(VOICE_LANE)
+            points += [(i, VOICE_LANE, text) for i, text in voice]
         self.events.setData([
-            {"pos": (statistics.seconds[e.packet], categories.index(e.category)),
-             "data": (e.packet, f"packet {e.packet + 1}: {e.text}")} for e in events])
+            {"pos": (statistics.seconds[i], categories.index(category)),
+             "data": (i, f"packet {i + 1}: {text}")} for i, category, text in points])
         self.timeline.getAxis("left").setTicks([list(enumerate(categories))])
         self.timeline.setYRange(-0.5, max(len(categories) - 0.5, 0.5), padding=0)
         self._compute()

@@ -29,7 +29,7 @@ Code is in `src/btsnoop_analyzer/`. Nothing outside `gui/` imports Qt.
 
 **Decoding is on demand.** `Capture.decode(i)` is cached and returns a tree of `decoders/field.py:Field`, which drives the protocol tree, hex highlighting and JSON export. A PDU rebuilt from several ACL packets belongs to the *last* fragment; its fields have `reassembled=True` and offsets into `Decoded.reassembled`, not into the record. Decoders never raise on bad input: they record errors (random-input tests enforce this).
 
-**Voice audio.** The indexing pass only records which packets belong to each ATVV session. `profiles/atvv_audio.py` decodes on demand from copied bytes (so a worker thread never touches the mmap). Only v0.4 is decoded; anything unverified must be reported as not decodable, never played. WAV output is recorded speech: it needs a warning and stays out of packet exports and reports.
+**Voice audio.** The indexing pass (`profiles/atvv.py`) only records which packets belong to each ATVV session. `profiles/atvv_frames.py` rebuilds and checks frames on demand (cached in `capture.voice_reports`); issues, filters, the Packets tab and the GUI all read that report. Never cut frames out of the concatenated notifications. `profiles/adpcm.py` has two decoder variants, chosen per session from the frame headers. `profiles/atvv_audio.py` decodes from copied bytes (so a worker thread never touches the mmap). Only v0.4 is decoded; anything unverified must be reported as not decodable, never played. WAV output is recorded speech: it needs a warning and stays out of packet exports and reports.
 
 **Identity rules.**
 - Packet indices are 0-based internally and 1-based wherever shown to a user.

@@ -26,6 +26,12 @@ FIELDS
   frame.time           "14:31:00" or "2026-08-26 14:31:00.5" (UTC)
   info                 text of the Information column (contains, ==)
   data                 packet bytes: data contains "0c 00 02"
+  atvv.seq             voice frame sequence number (inferred), e.g. 0x0039
+  atvv.piece           position of the notification in its frame, from 1
+  atvv.frame_pieces    notifications received for the frame
+  atvv.status          ok, truncated, missing, orphan, oversized, bad_header,
+                       inconsistent, stall (== or !=); "missing" selects the
+                       header that follows a gap
 
 NOTES
   A comparison is false for packets that do not have the field, so
@@ -40,4 +46,5 @@ EXAMPLES
   hci.handle == 0x0200 && direction == out
   frame.time_relative >= 33 && frame.time_relative < 40
   protocol == GATT && !(att.opcode == 0x1B)
+  atvv.status == truncated
 ```

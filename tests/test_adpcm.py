@@ -1,5 +1,3 @@
-import struct
-
 import numpy as np
 import pytest
 from atvv_traffic import encode, frames, sine
@@ -7,32 +5,28 @@ from atvv_traffic import encode, frames, sine
 from btsnoop_analyzer.profiles import adpcm
 
 
-def test_sine_round_trip():
+def decode(frame, **options):
+    return adpcm.decode_frame(frame[6:], int.from_bytes(frame[3:5], "big", signed=True),
+                              frame[5], **options)[0]
+
+
+@pytest.mark.parametrize("variant", adpcm.VARIANTS)
+def test_sine_round_trip(variant):
     original = sine(1024)
-    decoded = np.concatenate([adpcm.decode_frame(f[:6], f[6:]) for f in frames(original)])
-    assert len(decoded) == 1024
+    sent = frames(original, variant=variant)
+    decoded = np.concatenate([decode(f, variant=variant) for f in sent])
     assert np.corrcoef(original, decoded)[0, 1] > 0.99
-    wrong = np.concatenate([adpcm.decode_frame(f[:6], f[6:], high_first=False)
-                            for f in frames(original)])
+    wrong = np.concatenate([decode(f, variant=variant, high_first=False) for f in sent])
     assert np.corrcoef(original, wrong)[0, 1] < np.corrcoef(original, decoded)[0, 1]
 
 
-def test_header_predictor_and_step_are_used():
-    silence = b"\x00" * 4
-    low = adpcm.decode_frame(struct.pack(">HBhB", 0, 0, -1000, 0), silence)
-    assert np.all(np.abs(low + 1000) < 20)
-    data = b"\x70" * 4
-    small = adpcm.decode_frame(struct.pack(">HBhB", 0, 0, 0, 0), data)
-    large = adpcm.decode_frame(struct.pack(">HBhB", 0, 0, 0, 60), data)
-    assert abs(int(large[0])) > abs(int(small[0])) * 10
+@pytest.mark.parametrize("variant", adpcm.VARIANTS)
+def test_encoder_state_matches_decoder_state(variant):
+    data, predictor, index = encode(sine(256), variant=variant)
+    assert adpcm.decode_frame(data, 0, 0, variant)[1:] == (predictor, index)
 
 
-def test_encoder_state_matches_decoder_state():
-    data, predictor, index = encode(sine(256))
-    assert adpcm.decode(data, 0, 0)[1:] == (predictor, index)
-
-
-@pytest.mark.parametrize("header", [b"\x00" * 5, struct.pack(">HBhB", 0, 0, 0, 89)])
-def test_invalid_header(header):
-    with pytest.raises(ValueError):
-        adpcm.decode_frame(header, b"\x00")
+def test_state_is_used_and_clamped():
+    assert np.all(np.abs(adpcm.decode_frame(bytes(4), -1000, 0)[0] + 1000) < 20)
+    samples, predictor, index = adpcm.decode_frame(b"\x77" * 20, 99999, 200)
+    assert (predictor, index) == (32767, 88) and len(samples) == 40
