@@ -20,6 +20,7 @@ CODECS = {0x0001: "ADPCM 8 kHz", 0x0002: "ADPCM 16 kHz"}
 THREAD_BYTES = 16_000  # larger sessions take over ~100 ms to decode and count
 INFERRED = ("Voice audio, inferred from ATVV message patterns "
             "(no GATT discovery confirms what these attributes are)")
+CONFIRMED = "Voice audio, confirmed by GATT discovery of the ATV Voice UUIDs"
 WARNING = ("A WAV file of this session is a recording and can contain voice. "
            "Save and share it only if you are entitled to.")
 
@@ -65,8 +66,7 @@ class AudioPanel(QWidget):
         self._workers = set()
         self.player = Player(self)
 
-        title = QLabel(INFERRED)
-        title.setToolTip(INFERRED)
+        self.title = title = QLabel()
         title.setWordWrap(True)
         self.model = RowsModel(self)
         self.table = Table()
@@ -135,6 +135,9 @@ class AudioPanel(QWidget):
             self._cache.clear()
         self.capture, self.number = capture, number
         self.voice = capture.analysis.voice.voices[number]
+        basis = CONFIRMED if capture.analysis.voice_confirmed(number) else INFERRED
+        self.title.setText(basis)
+        self.title.setToolTip(basis)
         rows = []
         for n, s in enumerate(self.voice.sessions):
             info = atvv_audio.decode_session(capture, self.voice, s, decode_audio=False)

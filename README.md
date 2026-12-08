@@ -41,6 +41,14 @@ Shortcuts: `Ctrl+O` open, `Ctrl+E` export, `Ctrl+I` issues, `Ctrl+L` filter,
 
 Filter syntax: [docs/FILTER_SYNTAX.md](docs/FILTER_SYNTAX.md), also under Help.
 
+## Reconnections and timestamps
+
+- A bonded device need not repeat service discovery. Names learned on an earlier
+  encrypted connection are reused and marked "(carried over)", unless the devices pair
+  again or the server indicates Service Changed.
+- Relative times and durations ignore records with impossible timestamps, and skip wall
+  clock steps (more than a day forward or a minute back). Both are listed as findings.
+
 ## Issue analysis
 
 Each finding says what it rests on:
@@ -57,7 +65,8 @@ Thresholds are constants at the top of `src/btsnoop_analyzer/analysis/issues.py`
 For ATV voice remotes, *Tree → GATT Analysis → Voice (ATVV, inferred) → Audio Sessions*
 plays each voice session, shows its waveform and saves it as 16-bit mono WAV.
 *File → Export → Voice sessions (WAV)* writes one file per session into a folder.
-The stream is recognised from message patterns, not from discovered UUIDs.
+The stream is recognised from message patterns and labelled "inferred", or "confirmed by
+discovery" when the log shows the ATV Voice UUIDs on those handles.
 
 | ATVV | Support |
 |---|---|

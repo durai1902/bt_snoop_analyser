@@ -6,6 +6,7 @@ from functools import lru_cache
 from ..analysis import session
 from ..decoders import att, hci, l2cap, smp
 from ..decoders.field import Decoded, Field, flatten
+from .timestamps import Timeline, is_valid
 from .reader import DATALINK_H4, PROGRESS_STEP, BtsnoopReader, Cancelled
 
 
@@ -25,8 +26,10 @@ class Capture:
         self.by_code = defaultdict(lambda: array("L"))  # (type, code) -> packets
         self.by_handle = defaultdict(lambda: array("L"))  # ACL/SCO/ISO handle -> packets
         try:
+            self.timeline = Timeline()
             self.analysis = session.Analysis(self)
             self._build(progress, cancelled)
+            self.analysis.finalize()
         except BaseException:
             self.close()
             raise
@@ -46,6 +49,7 @@ class Capture:
                 self.by_code[ptype, code].append(i)
             if handle >= 0:
                 self.by_handle[handle].append(i)
+            self.timeline.add(self.reader.timestamps[i])
             self.analysis.feed(i, ptype, body, self.received(i))
             if i % PROGRESS_STEP == 0:
                 if cancelled and cancelled():
@@ -76,14 +80,23 @@ class Capture:
         return bool(self.reader.flags[i] & 1)
 
     def relative(self, i) -> float:
-        return (self.reader.timestamps[i] - self.reader.timestamps[0]) / 1e6
+        return self.timeline.elapsed[i] / 1e6
 
     def delta(self, i) -> float:
-        return (self.reader.timestamps[i] - self.reader.timestamps[i - 1]) / 1e6 if i else 0.0
+        elapsed = self.timeline.elapsed
+        return (elapsed[i] - elapsed[i - 1]) / 1e6 if i else 0.0
 
     @property
     def duration(self) -> float:
         return self.relative(len(self) - 1) if len(self) else 0.0
+
+    def valid_range(self) -> tuple[int, int] | None:
+        """First and last packet with a usable wall-clock time."""
+        stamps = self.reader.timestamps
+        first = next((i for i in range(len(self)) if is_valid(stamps[i])), None)
+        if first is None:
+            return None
+        return first, next(i for i in range(len(self) - 1, -1, -1) if is_valid(stamps[i]))
 
     def protocol(self, i) -> str:
         names = {session.ATT: "ATT", session.SMP: "SMP", session.SIGNALING: "L2CAP",
@@ -123,7 +136,8 @@ class Capture:
                 text += f", {len(value)} bytes"
             voice = a.voice.voices.get(a.connection[i])
             if voice and i in voice.messages:
-                text += f": {voice.messages[i]} (inferred)"
+                note = "" if a.voice_confirmed(a.connection[i]) else " (inferred)"
+                text += f": {voice.messages[i]}{note}"
             return text
         if kind == session.SMP and opcode >= 0:
             return smp.code_name(opcode)

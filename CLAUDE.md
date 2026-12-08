@@ -36,6 +36,8 @@ Code is in `src/btsnoop_analyzer/`. Nothing outside `gui/` imports Qt.
 - HCI handles get reused, so state is keyed by `Connection.number`, not by handle.
 - Both ends of a link can be GATT servers with separate handle spaces, so attribute databases are keyed by `(connection number, "peer" | "local")`.
 - LE Meta events use the code `0x3E00 | subevent`.
+- Show connections with `tracker.label(number)`, never the bare handle, where two could be confused.
+- Do time arithmetic with `capture.timeline.elapsed`. `reader.timestamps` is only for showing wall-clock time: it can hold zeros, garbage and clock steps.
 
 **Loading and the GUI.** The loader thread in `gui/main_window.py` builds the `Capture`, then attaches `capture.issues` and a warmed `capture.statistics`. Tree branches are built by the `gui/*_nodes.py` modules, each node carrying a `Listing`, `Rows` or `Packets` object from `gui/content.py`. Bar View, Grid View, the Statistics branch and the CSV export all derive from the groups in `analysis/statistics.py`, so their totals agree.
 
@@ -43,7 +45,7 @@ Code is in `src/btsnoop_analyzer/`. Nothing outside `gui/` imports Qt.
 
 - **Redaction:** `exporters/redaction.py` has its own explicit list of messages that carry secrets, because decoders do not flag all of them (BR/EDR keys, PINs). A new secret-bearing message must be added there and to `secret_traffic()` in `tests/test_exporters.py`. All exported values are derived from the masked copy of the bytes.
 - **Untrusted text:** device names come from the air. HTML output escapes everything; CSV goes through `csv_exporter.safe`.
-- **Honesty of results:** anything inferred from traffic patterns is labelled "inferred". Each issue is classed as protocol error, reported failure or heuristic, and does not claim a root cause.
+- **Honesty of results:** anything inferred from traffic patterns is labelled "inferred", and names reused from an earlier connection "carried over". Each issue is classed as protocol error, reported failure or heuristic, and does not claim a root cause.
 - **Dynamic tree:** protocol branches with no data are not shown.
 - **No sample-specific values in the application:** counts and addresses from the sample belong only in `tests/test_regression_sample.py` and other sample tests.
 - **Filter syntax** lives in `filters/syntax.py`; `docs/FILTER_SYNTAX.md` is a copy of it, so update both. Documented examples are compile-tested.

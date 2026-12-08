@@ -38,7 +38,7 @@ def _handle(c, i, _=None):
 NUMBER = Column("Packet", 7, lambda c, i: i, lambda c, i, o: str(i + 1))
 TIMESTAMP = Column("Timestamp", 26, lambda c, i: c.reader.timestamps[i],
                    lambda c, i, o: format_timestamp(c.reader.timestamps[i], o.local_time))
-RELATIVE = Column("Relative", 11, lambda c, i: c.reader.timestamps[i],
+RELATIVE = Column("Relative", 11, lambda c, i: c.timeline.elapsed[i],
                   lambda c, i, o: f"{c.relative(i):.6f}")
 DELTA = Column("Delta", 10, lambda c, i: c.delta(i), lambda c, i, o: f"{c.delta(i):.6f}")
 DIRECTION = Column("Dir", 4, _direction)

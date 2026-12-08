@@ -59,10 +59,6 @@ class Connection:
     bytes_in: int = 0
     bytes_out: int = 0
 
-    @property
-    def title(self):
-        suffix = f" => {self.peer}" if self.peer else ""
-        return f"Connection Handle 0x{self.handle:04X}{suffix}"
 
 
 def _handle_offset(layout):
@@ -97,6 +93,7 @@ class ConnectionTracker:
         self.events: list[Event] = []
         self.failed: list[Event] = []
         self._local_name = ""
+        self._cancelling = False  # the host asked to cancel a pending connection
 
     def device(self, addr, local=False):
         entry = self.devices.get(addr)
@@ -125,6 +122,10 @@ class ConnectionTracker:
         return connection
 
     def _open(self, i, status, handle, peer, link, role="", address_type=""):
+        cancelled, self._cancelling = self._cancelling, False
+        if status == 0x02 and cancelled:  # the normal reply to a cancel, not a failure
+            self.log(i, "Connection", "Connection attempt cancelled by the host")
+            return None
         if status:
             self.failed.append(self.log(
                 i, "Connection", f"Connection to {peer} failed: {error_name(status)}"))
@@ -154,6 +155,8 @@ class ConnectionTracker:
         if len(body) < 3:
             return None
         opcode, p = u16(body, 0), body[3:]
+        if opcode in (0x200E, 0x0408):  # (LE) Create Connection Cancel
+            self._cancelling = True
         if opcode == 0x0C13:
             self._local_name = p.split(b"\0")[0].decode("utf-8", "replace")
             if self.local:
@@ -228,6 +231,8 @@ class ConnectionTracker:
         return connection
 
     def _command_complete(self, opcode, r):
+        if opcode in (0x200E, 0x0408) and r and r[0]:
+            self._cancelling = False  # the cancel itself was refused
         if not r or r[0]:
             return
         if opcode == 0x1009 and len(r) >= 7:
@@ -281,6 +286,15 @@ class ConnectionTracker:
                         "utf-8", "replace")
                 position += 1 + data[position]
             offset += 10 + length
+
+    def label(self, number) -> str:
+        """Handle, plus the connection's ordinal when there is more than one."""
+        text = f"0x{self.connections[number].handle:04X}"
+        return f"{text} #{number + 1}" if len(self.connections) > 1 else text
+
+    def title(self, number) -> str:
+        peer = self.connections[number].peer
+        return f"Connection Handle {self.label(number)}" + (f" => {peer}" if peer else "")
 
     def reconnections(self) -> Counter:
         return Counter({a: len(d.connections) - 1 for a, d in self.devices.items()

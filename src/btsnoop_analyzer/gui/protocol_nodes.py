@@ -91,12 +91,12 @@ def _connections(view, root):
         return
     parent = view._node(root, f"Connections ({len(tracker.connections)})", Rows(
         ("Handle", "Link", "Peer", "Start packet", "End packet", "Reason", "Packets"),
-        [(c.start, f"0x{c.handle:04X}", c.link, c.peer,
+        [(c.start, tracker.label(c.number), c.link, c.peer,
           None if c.start is None else c.start + 1, None if c.end is None else c.end + 1,
           c.reason, len(c.packets)) for c in tracker.connections]))
     reconnections = tracker.reconnections()
     for connection in tracker.connections:
-        node = view._node(parent, connection.title, Listing(pairs(
+        node = view._node(parent, tracker.title(connection.number), Listing(pairs(
             _connection_information(view, connection))))
         view._node(node, "Connection Information", Listing(pairs(
             _connection_information(view, connection))), folder=False)
@@ -156,8 +156,7 @@ def _protocols(view, root):
 def _pairing(view, parent):
     a = view.capture.analysis
     for number in sorted({n for _, n, _ in a.smp_events}):
-        connection = a.tracker.connections[number]
-        node = view._node(parent, f"Pairing, handle 0x{connection.handle:04X}",
+        node = view._node(parent, f"Pairing, handle {a.tracker.label(number)}",
                           Listing(pairs(pairing.summary(a, number))))
         view._node(node, "Security Parameters", Listing(pairs(pairing.summary(a, number))),
                    folder=False)
@@ -174,9 +173,7 @@ def _by_opcode(view, parent, kind, name, columns):
 
 
 def _server_name(view, number, server):
-    connection = view.capture.analysis.tracker.connections[number]
-    owner = "peer" if server == "peer" else "local"
-    return f"0x{connection.handle:04X} {owner} server"
+    return f"{view.capture.analysis.tracker.label(number)} {server} server"
 
 
 def _attribute_rows(view, kind):
@@ -263,12 +260,16 @@ def _handles(view, parent):
 
 def _voice(view, parent):
     for number, voice in sorted(view.capture.analysis.voice.voices.items()):
-        rows = [("basis", "inferred from message patterns, not from discovered UUIDs"),
+        a = view.capture.analysis
+        confirmed = a.voice_confirmed(number)
+        rows = [("basis", "confirmed by discovery of the ATV Voice UUIDs" if confirmed
+                 else "inferred from message patterns, not from discovered UUIDs"),
                 ("TX handle", f"0x{voice.tx:04X}"), ("control handle", f"0x{voice.control:04X}"),
                 ("audio handle", "-" if voice.audio is None else f"0x{voice.audio:04X}"),
                 ("declared frame size", voice.frame_size), ("ATVV version", voice.version_text),
                 ("sessions", len(voice.sessions))]
-        node = view._node(parent, f"Voice (ATVV, inferred) ({len(voice.sessions)} sessions)",
+        node = view._node(parent, f"Voice (ATVV, {a.voice_basis(number)}) "
+                          f"({len(voice.sessions)} sessions)",
                           Listing(pairs(rows)))
         view._leaves(node, rows)
         view._node(node, "Audio Sessions", AudioSessions(number), folder=False)

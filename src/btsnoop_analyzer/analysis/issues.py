@@ -70,7 +70,8 @@ class Detector:
     def run(self):
         if len(self.capture):
             for rule in (self.connections, self.commands, self.pairing, self.transactions,
-                         self.att_errors, self.repeats, self.malformed, self.unknown, self.drops):
+                         self.att_errors, self.repeats, self.malformed, self.unknown, self.drops,
+                         self.clock):
                 rule()
         order = {ERROR: 0, WARNING: 1, INFO: 2}
         self.issues.sort(key=lambda x: (order[x.severity], x.packet))
@@ -377,6 +378,23 @@ class Detector:
                      increases, f"The cumulative drop counter reached {max(drops)}. Other "
                      "findings may result from missing packets.",
                      [self.at(i) for i in increases[:20]], ["Repeat the capture"])
+
+    def clock(self):
+        timeline = self.capture.timeline
+        if timeline.invalid:
+            self.add("Protocol", WARNING, HEURISTIC,
+                     f"Records with invalid timestamps ({len(timeline.invalid)})",
+                     timeline.invalid, "Their times are zero or impossible, as in a damaged or "
+                     "unfinished file. Each is placed at the time of the record before it.",
+                     [self.at(i) for i in timeline.invalid[:20]],
+                     ["Collect the log again if the damaged part matters"])
+        if timeline.jumps:
+            self.add("Timing", INFO, HEURISTIC, f"Capture clock changed ({len(timeline.jumps)})",
+                     [i for i, _ in timeline.jumps],
+                     "The wall clock stepped, typically when a device sets its time after "
+                     "booting. The step is left out of relative times and durations.",
+                     [f"packet {i + 1}: {step / 1e6:+.1f} s" for i, step in timeline.jumps[:20]],
+                     ["Use relative times to compare events across the step"])
 
 
 def detect(capture) -> list[Issue]:

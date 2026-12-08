@@ -14,14 +14,20 @@ def _when(view, packet):
 MAX_NODES = 100  # per category; the category table always lists every finding
 
 
+def _handle(view, issue):
+    if issue.connection is not None:
+        return view.capture.analysis.tracker.label(issue.connection)
+    return "" if issue.handle is None else f"0x{issue.handle:04X}"
+
+
 def rows(view, issues):
     return Rows(("Severity", "Kind", "Issue", "Packet", "Timestamp", "Handle"), [
         (i.packet, i.severity, i.kind, i.title, i.packet + 1, _when(view, i.packet),
-         "" if i.handle is None else f"0x{i.handle:04X}") for i in issues])
+         _handle(view, i)) for i in issues])
 
 
 def detail(view, issue):
-    handle = "-" if issue.handle is None else f"0x{issue.handle:04X}"
+    handle = _handle(view, issue) or "-"
     related = ", ".join(str(i + 1) for i in issue.related[:30])
     if len(issue.related) > 30:
         related += f" … ({len(issue.related)} in total)"

@@ -116,8 +116,9 @@ class TreeTab(QSplitter):
     def _information(self):
         c, r = self.capture, self.capture.reader
         local = self.options.local_time
-        first = format_timestamp(r.timestamps[0], local) if len(c) else "-"
-        last = format_timestamp(r.timestamps[-1], local) if len(c) else "-"
+        valid = c.valid_range()
+        first = format_timestamp(r.timestamps[valid[0]], local) if valid else "-"
+        last = format_timestamp(r.timestamps[valid[1]], local) if valid else "-"
         received = int((np.asarray(r.flags, dtype=np.int64) & 1).sum())
         directions = {"received": received, "sent": len(c) - received}
         return {
@@ -143,7 +144,9 @@ class TreeTab(QSplitter):
                 ("time zone", "local" if local else "UTC"),
                 ("first record", first),
                 ("last record", last),
-                ("duration (secs)", f"{c.duration:.6f}")],
+                ("duration (secs)", f"{c.duration:.6f}"),
+                ("invalid timestamps", len(c.timeline.invalid)),
+                ("clock changes skipped", len(c.timeline.jumps))],
         }
 
     def _hci(self, parent):

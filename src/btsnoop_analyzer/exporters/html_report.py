@@ -72,8 +72,8 @@ def _summary(capture):
     information = [("file", reader.path.name), ("size (bytes)", reader.size),
                    ("datalink", DATALINK_NAMES[reader.datalink]), ("records", len(capture)),
                    ("record errors", len(reader.errors))]
-    if len(capture):
-        information += [("first record", when(0)), ("last record", when(len(capture) - 1)),
+    if valid := capture.valid_range():
+        information += [("first record", when(valid[0])), ("last record", when(valid[1])),
                         ("duration (s)", f"{capture.duration:.3f}")]
     parts = ["<h2>Capture information</h2>", _table(("Property", "Value"), information),
              "<h2>Packet statistics</h2>"]
@@ -83,19 +83,18 @@ def _summary(capture):
         parts.append(_table(table.headers, [row[1:] for row in table.rows]))
     parts += ["<h2>Connection summary</h2>", _table(
         ("Handle", "Link", "Peer", "Name", "Established", "Disconnected", "Reason", "Packets"),
-        [(f"0x{c.handle:04X}", c.link, c.peer,
+        [(tracker.label(c.number), c.link, c.peer,
           tracker.devices[c.peer].name if c.peer in tracker.devices else "",
           "before capture" if c.start is None else when(c.start),
           "not seen" if c.end is None else when(c.end), c.reason, len(c.packets))
          for c in tracker.connections])]
     gatt_rows = []
     for (number, server), db in sorted(analysis.gatt.databases.items()):
-        handle = tracker.connections[number].handle
         for attribute, packets in sorted(db.operations.items()):
             label = db.label(attribute)
             if not label and server == "peer":
                 label = analysis.voice.role(number, attribute)
-            gatt_rows.append((f"0x{handle:04X}", server, f"0x{attribute:04X}", label,
+            gatt_rows.append((tracker.label(number), server, f"0x{attribute:04X}", label,
                               len(packets)))
     unanswered = sum(t.response is None for t in analysis.gatt.transactions)
     parts += ["<h2>GATT summary</h2>",

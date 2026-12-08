@@ -16,3 +16,6 @@ dist/
 docs/PHASE1_ANALYSIS.md
 # archives can carry the captures with them
 *.zip
+# every local capture, whatever its extension
+test_data/
+*.log.*

@@ -39,8 +39,7 @@ class Statistics:
     def __init__(self, capture):
         self.capture = capture
         reader = capture.reader
-        stamps = np.asarray(reader.timestamps, dtype=np.int64)
-        self.seconds = (stamps - stamps[0]) / 1e6 if len(stamps) else np.zeros(0)
+        self.seconds = np.asarray(capture.timeline.elapsed, dtype=np.int64) / 1e6
         self.lengths = np.asarray(reader.lengths, dtype=np.int64)
         self.received = (np.asarray(reader.flags, dtype=np.int64) & 1).astype(bool)
         self._protocols = self._devices = None
@@ -130,12 +129,11 @@ class Statistics:
         a = self.capture.analysis
         groups = []
         for (number, server), db in sorted(a.gatt.databases.items()):
-            handle = a.tracker.connections[number].handle
             for attribute, packets in sorted(db.operations.items()):
                 label = db.label(attribute)
                 if not label and server == "peer":
                     label = a.voice.role(number, attribute)
-                text = f"0x{handle:04X} {server} 0x{attribute:04X} {label}"
+                text = f"{a.tracker.label(number)} {server} 0x{attribute:04X} {label}"
                 groups.append(Group(text.strip(), packets))
         return groups
 
@@ -155,9 +153,9 @@ class Statistics:
         return self._devices
 
     def connections(self):
-        return [Group(f"0x{c.handle:04X} {c.peer or 'unknown'}"
-                      + (f" #{c.number + 1}" if c.start is not None else ""), c.packets)
-                for c in self.capture.analysis.tracker.connections]
+        tracker = self.capture.analysis.tracker
+        return [Group(f"{tracker.label(c.number)} {c.peer or 'unknown'}", c.packets)
+                for c in tracker.connections]
 
     def packet_sizes(self):
         which = np.searchsorted(SIZE_BINS, self.lengths, side="left")

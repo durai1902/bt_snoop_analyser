@@ -44,6 +44,8 @@ class Database:
     attributes: dict = field(default_factory=dict)
     operations: dict = field(default_factory=lambda: defaultdict(lambda: array("L")))  # handle
     values: dict = field(default_factory=dict)  # handle -> last value read
+    inherited: dict = field(default_factory=dict)  # attributes from an earlier connection
+    inherited_from: int | None = None  # its Connection.number
 
     def attribute(self, handle):
         return self.attributes.setdefault(handle, Attribute(handle))
@@ -51,12 +53,24 @@ class Database:
     def of_kind(self, kind):
         return [a for _, a in sorted(self.attributes.items()) if a.kind == kind]
 
+    def resolve(self, handle) -> tuple[str, bool]:
+        """(UUID or "", whether it was carried over from an earlier connection)."""
+        for source, carried in ((self.attributes, False), (self.inherited, True)):
+            a = source.get(handle)
+            if a and a.uuid:
+                return a.uuid, carried
+        return "", False
+
     def label(self, handle) -> str:
-        """UUID and name for a handle, or "" when discovery was not captured."""
-        a = self.attributes.get(handle)
-        if not a or not a.uuid:
+        """Name for a handle, or "" when discovery was not captured."""
+        uuid, carried = self.resolve(handle)
+        if not uuid:
             return ""
-        return uuid_name(a.uuid) or a.uuid
+        return (uuid_name(uuid) or uuid) + (" (carried over)" if carried else "")
+
+    @property
+    def discovered(self) -> bool:
+        return any(a.kind in ("service", "characteristic") for a in self.attributes.values())
 
 
 class GattAnalyzer:
@@ -139,6 +153,41 @@ class GattAnalyzer:
                         a.kind = "descriptor"
         elif opcode == 0x0B and len(request) >= 3:
             db.values[u16(request, 1)] = bytes(response[1:])
+
+    def carry_over(self, connections, repaired):
+        """Let a bonded peer's later connections use the names discovered earlier.
+
+        A bonded client may cache a server's database, so it need not discover
+        again. Names are not carried across a new pairing, or when the server
+        indicates Service Changed. `repaired` holds connection numbers that paired.
+        """
+        known = {}  # (peer, server) -> (connection number, attributes)
+        for connection in connections:
+            if not connection.peer:
+                continue
+            for server in ("peer", "local"):
+                key = (connection.peer, server)
+                if connection.number in repaired:
+                    known.pop(key, None)
+                db = self.databases.get((connection.number, server))
+                if db is None:
+                    continue
+                if db.discovered:
+                    if connection.encrypted:
+                        known[key] = (connection.number, db.attributes)
+                    else:
+                        known.pop(key, None)
+                elif key in known:
+                    source, attributes = known[key]
+                    if self._service_changed(connection.number, server, attributes):
+                        del known[key]
+                    else:
+                        db.inherited, db.inherited_from = attributes, source
+
+    def _service_changed(self, number, server, attributes):
+        handles = {h for h, a in attributes.items() if a.uuid == "0x2A05"}
+        return any(t.connection == number and t.server == server and t.opcode == 0x1D
+                   and t.handle in handles for t in self.transactions)
 
     def disconnected(self, number):
         for key in [k for k in self._pending if k[0] == number]:

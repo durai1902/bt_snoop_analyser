@@ -60,7 +60,7 @@ class Context:
         self.lengths = column(capture.reader.lengths)
         stamps = column(capture.reader.timestamps)
         self.stamps = stamps
-        self.relative = (stamps - stamps[0]) / 1e6 if self.size else np.zeros(0)
+        self.relative = column(capture.timeline.elapsed) / 1e6
         handles = np.array([c.handle for c in a.tracker.connections] + [-1], dtype=np.int64)
         self.handle = handles[self.connection]  # connection -1 picks the sentinel
 
@@ -205,9 +205,11 @@ def _time(op, value):
     def run(ctx, candidates):
         if not ctx.size:
             return candidates
-        first = to_datetime(int(ctx.stamps[0]))
-        if first is None:
+        valid = ctx.capture.valid_range()
+        if valid is None:
             raise FilterError("The capture timestamps are not valid dates")
+        start = ctx.stamps[valid[0]]
+        first = to_datetime(int(start))
         midnight = first.replace(hour=0, minute=0, second=0, microsecond=0)
         if date:
             try:
@@ -216,7 +218,10 @@ def _time(op, value):
                 raise FilterError(f"'{date}' is not a date") from None
         # work in capture timestamp units so that no precision is lost
         since = (first - midnight).total_seconds() * 1e6
-        return candidates & OPERATORS[op](ctx.stamps - ctx.stamps[0] + round(since), round(wanted))
+        usable = np.ones(ctx.size, dtype=bool)
+        usable[ctx.capture.timeline.invalid] = False
+        times = np.where(usable, ctx.stamps - start, 0) + round(since)
+        return candidates & usable & OPERATORS[op](times, round(wanted))
     return run
 
 

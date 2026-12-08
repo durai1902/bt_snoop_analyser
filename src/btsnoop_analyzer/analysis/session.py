@@ -113,7 +113,7 @@ class Analysis:
             self._signal(connection, payload)
 
     def _att(self, i, connection, received, pdu):
-        timestamp = self.capture.reader.timestamps[i]
+        timestamp = self.capture.timeline.elapsed[i]
         server, handle = self.gatt.feed(i, connection, received, timestamp, pdu)
         self.attribute[i] = handle
         self.local_server[i] = server == "local"
@@ -153,6 +153,11 @@ class Analysis:
             if name:
                 self.channels[connection.number, destination] = name
 
+    def finalize(self):
+        """Run once after the last packet."""
+        repaired = {n for i, n, _ in self.smp_events if self.opcode[i] == 0x01}
+        self.gatt.carry_over(self.tracker.connections, repaired)
+
     # -- queries -----------------------------------------------------------
     def pdu(self, i) -> bytes:
         """The whole L2CAP PDU (header included) completed by packet i."""
@@ -162,6 +167,18 @@ class Analysis:
     def payload(self, i) -> bytes:
         pdu = self.pdu(i)
         return pdu[4:4 + u16(pdu, 0)]
+
+    def voice_confirmed(self, number) -> bool:
+        """True when discovery shows the ATV Voice UUIDs on the detected handles."""
+        voice, db = self.voice.voices.get(number), self.gatt.databases.get((number, "peer"))
+        if voice is None or db is None:
+            return False
+        expected = ((voice.tx, "AB5E0002"), (voice.control, "AB5E0004"), (voice.audio, "AB5E0003"))
+        return all(handle is None or db.resolve(handle)[0].startswith(prefix)
+                   for handle, prefix in expected)
+
+    def voice_basis(self, number) -> str:
+        return "confirmed by discovery" if self.voice_confirmed(number) else "inferred"
 
     def database(self, i):
         key = (self.connection[i], "local" if self.local_server[i] else "peer")
