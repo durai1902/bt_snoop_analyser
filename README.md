@@ -62,6 +62,12 @@ Thresholds are constants at the top of `src/btsnoop_analyzer/analysis/issues.py`
 
 ## Voice audio
 
+*Tree → GATT Analysis → Voice* also has **GET_CAPS** and **CAPS_RESPONSE** nodes. They list
+the version, supported codecs and, for the response, bytes per frame and per
+characteristic (v0.4 layout only; other bytes are shown as not decoded). If MIC_OPEN asks
+for a sampling rate that CAPS_RESPONSE did not advertise, Issue Analysis reports a
+*Voice sampling rate conflict*.
+
 For ATV voice remotes, *Tree → GATT Analysis → Voice (ATVV, inferred) → Audio Sessions*
 plays each voice session, shows its waveform and saves it as 16-bit mono WAV.
 *File → Export → Voice sessions (WAV)* writes one file per session into a folder.

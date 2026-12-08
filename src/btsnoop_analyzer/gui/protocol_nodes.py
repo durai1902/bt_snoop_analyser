@@ -7,6 +7,7 @@ from ..analysis import pairing, session
 from ..core.timestamps import format_timestamp
 from ..decoders import att, l2cap, smp
 from ..decoders.uuids import describe
+from ..profiles import atvv
 from . import issue_nodes
 from . import packet_table as pt
 from .content import AudioSessions, Listing, Packets, Rows, pairs
@@ -272,7 +273,20 @@ def _voice(view, parent):
                           f"({len(voice.sessions)} sessions)",
                           Listing(pairs(rows)))
         view._leaves(node, rows)
+        _capabilities(view, node, voice)
         view._node(node, "Audio Sessions", AudioSessions(number), folder=False)
+
+
+def _capabilities(view, parent, voice):
+    analysis = view.capture.analysis
+    for message in ("GET_CAPS", "CAPS_RESPONSE"):
+        packets = sorted(i for i, text in voice.messages.items() if text == message)
+        if not packets:
+            continue
+        rows = [(i, i + 1, _when(view, i), *row) for i in packets
+                for row in atvv.capability_fields(att.value_of(analysis.payload(i)))]
+        view._node(parent, f"{message} ({len(packets)})",
+                   Rows(("Packet", "Timestamp", "Field", "Value", "Raw"), rows), folder=False)
 
 
 def _events(view, root):

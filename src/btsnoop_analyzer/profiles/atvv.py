@@ -14,6 +14,41 @@ SAMPLE_RATES = {0x0001: 8000, 0x0002: 16000}  # ADPCM codec -> Hz
 DEFAULT_RATE = 8000
 
 
+def codec_names(mask: int) -> str:
+    names = [f"ADPCM {rate // 1000} kHz" for bit, rate in SAMPLE_RATES.items() if mask & bit]
+    if unknown := mask & ~sum(SAMPLE_RATES):
+        names.append(f"unknown 0x{unknown:04X}")
+    return ", ".join(names) or "none"
+
+
+def capability_fields(value: bytes) -> list[tuple[str, str, str]]:
+    """(field, meaning, raw hex) rows of a GET_CAPS write or CAPS_RESPONSE notification.
+
+    Multi-byte values are big endian. Only the v0.4 layout is decoded; after the
+    version, other layouts are shown as raw bytes rather than guessed.
+    """
+    if not value or value[0] not in (0x0A, 0x0B):
+        return []
+    name = "GET_CAPS" if value[0] == 0x0A else "CAPS_RESPONSE"
+    rows = [("message", name, value[:1].hex())]
+    version = int.from_bytes(value[1:3], "big")
+    rows.append(("version", f"{version >> 8}.{version & 0xFF}", value[1:3].hex(" ")))
+    layout = [("supported codecs", codec_names)]
+    if value[0] == 0x0B:
+        layout += [("bytes per frame", str), ("bytes per characteristic", str)]
+    position = 3
+    if version == 0x0004:
+        for field_name, text in layout:
+            raw = value[position:position + 2]
+            if len(raw) < 2:
+                break
+            rows.append((field_name, text(int.from_bytes(raw, "big")), raw.hex(" ")))
+            position += 2
+    if rest := value[position:]:
+        rows.append(("not decoded", "-", rest.hex(" ")))
+    return rows
+
+
 @dataclass
 class Session:
     start: int
@@ -36,8 +71,18 @@ class Voice:
     frame_size: int | None = None
     chunk_size: int | None = None  # declared bytes per notification
     codec: int | None = None  # latest MIC_OPEN
+    supported: int | None = None  # codec mask of the latest v0.4 CAPS_RESPONSE
+    caps_packet: int | None = None
+    # (MIC_OPEN packet, CAPS_RESPONSE packet, requested codec, advertised mask)
+    codec_conflicts: list = field(default_factory=list)
     sessions: list = field(default_factory=list)
     messages: dict = field(default_factory=dict)  # packet -> text
+
+    def capabilities(self, i, value):
+        """Remember what a CAPS_RESPONSE advertises; only the v0.4 layout is understood."""
+        v04 = len(value) >= 5 and value[1:3] == b"\x00\x04"
+        self.supported = int.from_bytes(value[3:5], "big") if v04 else None
+        self.caps_packet = i
 
     @property
     def version_text(self) -> str:
@@ -59,6 +104,9 @@ class AtvvDetector:
             voice.messages[i] = TX[value[0]]
             if value[0] == 0x0C and len(value) >= 3:
                 voice.codec = int.from_bytes(value[1:3], "big")
+                if voice.supported is not None and voice.codec & ~voice.supported:
+                    voice.codec_conflicts.append(
+                        (i, voice.caps_packet, voice.codec, voice.supported))
 
     def notification(self, i, number, handle, value, timestamp):
         voice = self.voices.get(number)
@@ -71,11 +119,14 @@ class AtvvDetector:
                 voice.chunk_size = int.from_bytes(value[7:9], "big")
                 voice.messages[request] = TX[0x0A]
                 voice.messages[i] = CONTROL[0x0B]
+                voice.capabilities(i, value)
             return
         session = voice.sessions[-1] if voice.sessions else None
         streaming = session is not None and session.stop is None
         if handle == voice.control and value:
             voice.messages[i] = CONTROL.get(value[0], f"control 0x{value[0]:02X}")
+            if value[0] == 0x0B:
+                voice.capabilities(i, value)
             if value[0] == 0x04:  # a start without a stop begins a new session too
                 rate = DEFAULT_RATE if voice.codec is None else SAMPLE_RATES.get(voice.codec)
                 voice.sessions.append(Session(i, started_at=timestamp, codec=voice.codec,

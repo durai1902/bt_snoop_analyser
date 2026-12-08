@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 
 from ..decoders import att, hci, l2cap, smp
 from ..decoders.hci_names import LE_SUBEVENTS, error_name, event_name, opcode_name
+from ..profiles import atvv
 from . import session
 
 ERROR, WARNING, INFO = "Error", "Warning", "Info"
@@ -70,7 +71,7 @@ class Detector:
     def run(self):
         if len(self.capture):
             for rule in (self.connections, self.commands, self.pairing, self.transactions,
-                         self.att_errors, self.repeats, self.malformed, self.unknown, self.drops,
+                         self.att_errors, self.repeats, self.voice_codecs, self.malformed, self.unknown, self.drops,
                          self.clock):
                 rule()
         order = {ERROR: 0, WARNING: 1, INFO: 2}
@@ -319,6 +320,28 @@ class Detector:
                              f"{REPEAT_WINDOW:g} s.", [self.at(i) for i in packets[:20]],
                              ["Check for a retry loop in the application"], number)
                     break
+
+    # -- voice -------------------------------------------------------------
+    def voice_codecs(self):
+        for number, voice in self.a.voice.voices.items():
+            groups = defaultdict(list)
+            for mic_open, caps, codec, supported in voice.codec_conflicts:
+                groups[codec, supported].append((mic_open, caps))
+            for (codec, supported), found in groups.items():
+                asked, offered = atvv.codec_names(codec), atvv.codec_names(supported)
+                basis = ("confirmed by discovery" if self.a.voice_confirmed(number)
+                         else "inferred from message patterns")
+                self.add("GATT", WARNING, HEURISTIC,
+                         f"Voice sampling rate conflict ({len(found)})",
+                         [p for pair in found for p in pair],
+                         f"MIC_OPEN asked for {asked}, but CAPS_RESPONSE advertised only "
+                         f"{offered}. The voice service is {basis}. Playback follows MIC_OPEN.",
+                         [f"CAPS_RESPONSE {self.at(found[0][1])}: {offered}"]
+                         + [f"MIC_OPEN {self.at(i)}: {asked}" for i, _ in found[:20]],
+                         ["Check the codec list the remote reports in CAPS_RESPONSE",
+                          "Check how the host chooses the codec for MIC_OPEN",
+                          "Play a session: a wrong rate sounds twice too fast or too slow"],
+                         number)
 
     # -- container and structure -------------------------------------------
     def _structural_errors(self):

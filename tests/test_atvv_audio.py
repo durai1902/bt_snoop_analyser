@@ -7,8 +7,10 @@ from atvv_traffic import AUDIO, CONTROL, chunks, frames, notify, session, sine
 from conftest import build
 from traffic import records
 
+from btsnoop_analyzer.analysis.issues import detect
 from btsnoop_analyzer.core.capture import Capture
 from btsnoop_analyzer.profiles import atvv_audio
+from btsnoop_analyzer.profiles.atvv import capability_fields
 
 SINE = sine(256 * 10)
 
@@ -111,3 +113,32 @@ def test_random_bytes_never_raise():
                 for _ in range(rng.randint(0, 20))]
         audio = atvv_audio.decode_chunks(data, frame, chunk, 16000)
         assert len(audio.samples) % ((frame - 6) * 2) == 0
+
+
+def values(hex_text):
+    return {name: value for name, value, _ in capability_fields(bytes.fromhex(hex_text))}
+
+
+def test_capability_fields():
+    assert values("0a00040003") == {
+        "message": "GET_CAPS", "version": "0.4",
+        "supported codecs": "ADPCM 8 kHz, ADPCM 16 kHz"}
+    response = values("0b0004000200860014")
+    assert response["supported codecs"] == "ADPCM 16 kHz"
+    assert (response["bytes per frame"], response["bytes per characteristic"]) == ("134", "20")
+
+
+def test_capability_fields_unknown_or_short():
+    other = values("0b0100030300a00000")
+    assert other["version"] == "1.0" and set(other) == {"message", "version", "not decoded"}
+    assert values("0b00040003 00".replace(" ", ""))["not decoded"] == "-"
+    assert capability_fields(b"") == [] == capability_fields(b"\x04")
+
+
+@pytest.mark.parametrize("codec, conflicts", [(2, 1), (1, 0)])
+def test_sampling_rate_conflict_issue(make_capture, codec, conflicts):
+    items = session(frames(SINE), codec=codec)
+    items[2] = notify(CONTROL, bytes.fromhex("0b0004000100860014"))  # advertises 8 kHz only
+    capture = Capture(make_capture(build(records(items))))
+    found = [x for x in detect(capture) if x.title.startswith("Voice sampling rate conflict")]
+    assert len(found) == conflicts
