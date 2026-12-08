@@ -1,0 +1,125 @@
+# BT Snoop Analyzer
+
+A desktop analyzer for Bluetooth HCI snoop logs (BTSnoop format), organised as a
+protocol tree with context panels, in the style of DVB Inspector.
+
+## Install and run
+
+Requires Python 3.12 or later.
+
+    python3 -m venv .venv
+    .venv/bin/pip install -r requirements.txt
+    .venv/bin/python main.py [capture.bin]
+
+On Debian or Ubuntu, Qt also needs `sudo apt install libxcb-cursor0`.
+
+Without a window:
+
+    .venv/bin/python main.py --check capture.bin    # summary and detected issues
+
+## Getting a capture
+
+On Android, enable *Developer options → Bluetooth HCI snoop log*, toggle Bluetooth off
+and on, reproduce the problem, then collect the log from a bug report.
+
+To get service and characteristic names, start logging **before** the devices pair:
+remove the bond, start the log, then pair. Without GATT discovery in the log, attribute
+handles cannot be mapped to UUIDs.
+
+## The views
+
+| Tab | Use |
+|---|---|
+| Tree | Capture, HCI, devices, connections, protocols, GATT, events, statistics and issues. Select a node for details; double-click a row to open the packet |
+| BitRate View | Traffic over time. Wheel to zoom; tick *Select range* to list the packets of a period. Event markers below are clickable |
+| Bar View | Distributions. Click a bar to list its packets |
+| Grid View | Sortable statistical tables. Double-click a row to list its packets |
+| Packets | Packet list, decoded fields and hex dump, with the display filter and search |
+
+Shortcuts: `Ctrl+O` open, `Ctrl+E` export, `Ctrl+I` issues, `Ctrl+L` filter,
+`Ctrl+F` search, `F3` / `Shift+F3` next and previous.
+
+Filter syntax: [docs/FILTER_SYNTAX.md](docs/FILTER_SYNTAX.md), also under Help.
+
+## Issue analysis
+
+Each finding says what it rests on:
+
+- **Protocol error:** the captured traffic breaks a specification rule.
+- **Reported failure:** a device or controller reported a failure status itself.
+- **Heuristic:** an observation that may or may not be a problem.
+
+Findings do not claim a root cause. Missing packets in a log can produce them too.
+Thresholds are constants at the top of `src/btsnoop_analyzer/analysis/issues.py`.
+
+## Voice audio
+
+For ATV voice remotes, *Tree → GATT Analysis → Voice (ATVV, inferred) → Audio Sessions*
+plays each voice session, shows its waveform and saves it as 16-bit mono WAV.
+*File → Export → Voice sessions (WAV)* writes one file per session into a folder.
+The stream is recognised from message patterns, not from discovered UUIDs.
+
+| ATVV | Support |
+|---|---|
+| v0.4, ADPCM 8 or 16 kHz | Decoded |
+| v1.0 and other versions | Listed, marked "not decodable". The framing differs and has not been verified |
+
+- If no MIC_OPEN is in the log, 8 kHz is assumed and the panel says so.
+- Missing frames (sequence gaps) become silence, so timing stays right. A frame with a
+  lost piece is dropped, and a partial frame at the end is reported.
+- The capture must include the capability exchange at the start of the connection,
+  otherwise the voice service is not recognised at all.
+
+**WAV files are recordings and can contain speech.** They are never part of packet
+exports or reports.
+
+## Export and sensitive data
+
+*File → Export* writes an HTML analysis or issue report, packets (CSV or JSON; all,
+listed or selected), statistics and issues.
+
+Packet exports **mask keys by default**: LE long term keys and identity keys, BR/EDR
+link keys, PINs and out-of-band data, and SMP confirm, random and key values.
+Masked bytes are written as zero. *Mask attribute values* also removes ATT payloads,
+which can contain audio or typed text.
+
+Not masked:
+
+- Vendor-specific commands and events (their contents are unknown).
+- Device addresses and names.
+- Attribute values, unless you tick the option.
+- Anything shown inside the application itself.
+
+HTML reports contain summaries only, with no packet bytes.
+
+## Limits
+
+- Encrypted application payloads are not decrypted.
+- SCO and ISO are decoded to their headers only. SDP, RFCOMM and audio profiles are
+  named from their L2CAP channel but not decoded.
+- UUID names are a curated subset of the Bluetooth SIG assigned numbers
+  (`decoders/uuids.py`).
+- ATV voice remote recognition is inferred from message patterns and labelled so.
+- Playback needs Qt Multimedia and an audio output device; without them WAV saving still works.
+- SMP, GATT discovery, fragmentation and disconnection are tested with synthetic
+  data; SCO, ISO and BR/EDR have not been tested against real captures.
+
+## Development
+
+    .venv/bin/python -m pytest
+
+Regression tests use `test_data/btsnoop_hci.bin` and are skipped if it is absent.
+Captures contain keys and possibly audio, so `.gitignore` excludes them.
+
+Layout under `src/btsnoop_analyzer/`: `core` (reader, packet index), `decoders`,
+`analysis`, `filters`, `exporters`, `profiles`, and `gui`. Nothing outside `gui`
+imports Qt.
+
+## Packaging
+
+    .venv/bin/pip install "pyinstaller>=6"
+    .venv/bin/pyinstaller --noconfirm packaging/btsnoop_analyzer.spec
+
+The result is the folder `dist/BTSnoopAnalyzer/`; distribute the whole folder.
+PyInstaller cannot cross-compile, so run the same commands on Windows (using
+`.venv\Scripts\`) for a Windows build. The Windows build has not been tested.

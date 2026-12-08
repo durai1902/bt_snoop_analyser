@@ -1,0 +1,101 @@
+"""Heuristic recognition of Google "ATV Voice over BLE" (ATVV) traffic.
+
+Used only when GATT discovery is absent. Everything reported here is inferred
+from message patterns and must be labelled as such. This module only records
+which packets carry audio; profiles/atvv_audio.py decodes them on demand.
+"""
+from array import array
+from dataclasses import dataclass, field
+
+TX = {0x0A: "GET_CAPS", 0x0C: "MIC_OPEN", 0x0D: "MIC_CLOSE"}
+CONTROL = {0x00: "AUDIO_STOP", 0x04: "AUDIO_START", 0x08: "START_SEARCH", 0x0A: "AUDIO_SYNC",
+           0x0B: "CAPS_RESPONSE", 0x0C: "MIC_OPEN_ERROR"}
+SAMPLE_RATES = {0x0001: 8000, 0x0002: 16000}  # ADPCM codec -> Hz
+DEFAULT_RATE = 8000
+
+
+@dataclass
+class Session:
+    start: int
+    stop: int | None = None
+    notifications: int = 0
+    bytes: int = 0
+    duration: float | None = None
+    started_at: int = 0  # timestamp
+    codec: int | None = None  # from the last MIC_OPEN; None if none was seen
+    sample_rate: int | None = DEFAULT_RATE  # None for an unknown codec
+    packets: array = field(default_factory=lambda: array("L"))  # audio notifications
+
+
+@dataclass
+class Voice:
+    tx: int  # attribute handles
+    control: int
+    audio: int | None = None
+    version: int = 0  # 0x0004 is v0.4, 0x0100 is v1.0
+    frame_size: int | None = None
+    chunk_size: int | None = None  # declared bytes per notification
+    codec: int | None = None  # latest MIC_OPEN
+    sessions: list = field(default_factory=list)
+    messages: dict = field(default_factory=dict)  # packet -> text
+
+    @property
+    def version_text(self) -> str:
+        return f"{self.version >> 8}.{self.version & 0xFF}"
+
+
+class AtvvDetector:
+    def __init__(self):
+        self.voices: dict[int, Voice] = {}  # connection number
+        self._candidate: dict[int, tuple] = {}  # connection -> (tx handle, packet)
+
+    def write(self, i, number, handle, value):
+        """A write from the local client to the peer server."""
+        voice = self.voices.get(number)
+        if voice is None:
+            if len(value) in (5, 6) and value[0] == 0x0A:  # v0.4, v1.0
+                self._candidate[number] = (handle, i)
+        elif handle == voice.tx and value and value[0] in TX:
+            voice.messages[i] = TX[value[0]]
+            if value[0] == 0x0C and len(value) >= 3:
+                voice.codec = int.from_bytes(value[1:3], "big")
+
+    def notification(self, i, number, handle, value, timestamp):
+        voice = self.voices.get(number)
+        if voice is None:
+            if number in self._candidate and len(value) == 9 and value[0] == 0x0B:
+                tx, request = self._candidate[number]
+                voice = self.voices[number] = Voice(tx, handle)
+                voice.version = int.from_bytes(value[1:3], "big")
+                voice.frame_size = int.from_bytes(value[5:7], "big")
+                voice.chunk_size = int.from_bytes(value[7:9], "big")
+                voice.messages[request] = TX[0x0A]
+                voice.messages[i] = CONTROL[0x0B]
+            return
+        session = voice.sessions[-1] if voice.sessions else None
+        streaming = session is not None and session.stop is None
+        if handle == voice.control and value:
+            voice.messages[i] = CONTROL.get(value[0], f"control 0x{value[0]:02X}")
+            if value[0] == 0x04:  # a start without a stop begins a new session too
+                rate = DEFAULT_RATE if voice.codec is None else SAMPLE_RATES.get(voice.codec)
+                voice.sessions.append(Session(i, started_at=timestamp, codec=voice.codec,
+                                              sample_rate=rate))
+            elif value[0] == 0x00 and streaming:
+                session.stop = i
+                session.duration = (timestamp - session.started_at) / 1e6
+        elif streaming:
+            # the last piece of a frame may be tiny, so size only matters for discovery
+            if voice.audio is None and len(value) > 8:
+                voice.audio = handle
+            if handle == voice.audio:
+                session.notifications += 1
+                session.bytes += len(value)
+                session.packets.append(i)
+
+    def role(self, number, handle) -> str:
+        voice = self.voices.get(number)
+        if voice:
+            for name, h in (("TX", voice.tx), ("Control", voice.control), ("Audio", voice.audio)):
+                if h == handle:
+                    return f"ATVV {name} (inferred)"
+        return ""

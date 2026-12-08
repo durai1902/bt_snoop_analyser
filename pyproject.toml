@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "btsnoop-analyzer"
+version = "1.0.0"
+requires-python = ">=3.12"
+dependencies = ["PySide6>=6.6", "pyqtgraph>=0.13", "numpy>=1.26"]
+
+[project.optional-dependencies]
+test = ["pytest"]
+build = ["pyinstaller>=6"]
+
+[project.gui-scripts]
+btsnoop-analyzer = "btsnoop_analyzer.gui.app:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
