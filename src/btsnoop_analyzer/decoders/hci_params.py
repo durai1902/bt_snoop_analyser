@@ -76,3 +76,8 @@ LE_EVENTS = {
            ("Peer Resolvable Address", 6, "addr"), *TIMING, ("Central Clock Accuracy", 1, "u")),
     0x0C: (STATUS, HANDLE, ("TX PHY", 1, "u"), ("RX PHY", 1, "u")),
 }
+
+# Extended Inquiry Result up to the EIR data
+INQUIRY_RESULT_EIR = (("Number of Responses", 1, "u"), ("BD_ADDR", 6, "addr"),
+                      ("Page Scan Repetition Mode", 1, "u"), ("Reserved", 1, "u"),
+                      ("Class of Device", 3, "u"), ("Clock Offset", 2, "u"), ("RSSI", 1, "rssi"))

@@ -6,6 +6,7 @@ import pytest
 
 from btsnoop_analyzer.analysis import session
 from btsnoop_analyzer.core.capture import Capture
+from btsnoop_analyzer.decoders.field import flatten
 from btsnoop_analyzer.analysis.issues import PROTOCOL_ERROR, detect
 from btsnoop_analyzer.filters.engine import Context, compile_filter
 from btsnoop_analyzer.profiles import atvv_audio, atvv_frames
@@ -154,3 +155,67 @@ def test_truncated_frames_capture(anycon):
     assert not any("stall" in t for t in titles)
     assert any("smaller than the ATT MTU" in t for t in titles)
     assert compile_filter("atvv.status == truncated")(Context(capture)).sum() == 43 * 6
+
+
+def named(device, group=None):
+    return {f.name: f for f in device.identity.facts if group in (None, f.group)}
+
+
+def test_sample_device_identity(sample):
+    capture = Capture(sample)
+    tracker = capture.analysis.tracker
+    remote = tracker.devices[tracker.connections[0].peer]
+    pnp = named(remote, "PnP ID")
+    assert {f.basis for f in pnp.values()} == {"inferred"}
+    assert {(f.handle, f.packet + 1) for f in pnp.values()} == {(0x000B, 149)}
+    transaction = next(t for t in capture.analysis.gatt.transactions if t.response == 148)
+    assert transaction.request + 1 == 145
+    assert pnp["vendor ID source"].value == "1 (Bluetooth SIG)"
+    assert (pnp["vendor ID"].number, pnp["product ID"].number) == (0x057A, 0x00C8)
+    assert pnp["product version"].value == "3.0.4 (0x0304)"
+    version = named(remote, "Controller Version")
+    assert version["LMP version"].value == "12 (Bluetooth 5.3)"
+    assert version["company"].value == "0x0211 Telink"
+    assert version["LMP subversion"].value == "0x4103"
+    local = named(tracker.local)
+    assert local["HCI version"].value == local["LMP version"].value == "10 (Bluetooth 5.1)"
+    assert local["company"].value == "0x0046 MediaTek"
+    inferred = [(d.address, f.name) for d in tracker.devices.values() for f in d.identity.facts
+                if f.basis == "inferred"]
+    assert {a for a, _ in inferred} == {remote.address} and len(inferred) == 4
+    assert "PnP ID (inferred): vendor 0x057A, product 0x00C8, version 3.0.4" in capture.info(148)
+    mask = compile_filter("device.vendor_id == 0x057A")(Context(capture))
+    assert mask.sum() == len(tracker.connections[0].packets)
+
+
+def test_anycon_device_identity(anycon):
+    capture = Capture(anycon)
+    tracker = capture.analysis.tracker
+    remote = tracker.devices[tracker.connections[0].peer]
+    assert remote.name
+    pnp = named(remote, "PnP ID")
+    assert {(f.basis, f.handle) for f in pnp.values()} == {("confirmed", 0x000C)}
+    first = pnp["vendor ID"]
+    assert first.packet + 1 == capture.analysis.gatt.transactions[
+        next(n for n, t in enumerate(capture.analysis.gatt.transactions)
+             if t.request + 1 == 519)].response + 1
+    assert first.repeats == [632]  # Read Request 630, Response 633: the same value, no history
+    transaction = next(t for t in capture.analysis.gatt.transactions if t.request + 1 == 630)
+    assert transaction.response + 1 == 633
+    assert len(remote.identity.history("vendor ID")) == 1
+    assert (pnp["vendor ID source"].value, pnp["vendor ID"].number, pnp["product ID"].number) == (
+        "1 (Bluetooth SIG)", 0x057A, 0x00B8)
+    assert pnp["product version"].value == "1.1.0 (0x0110)"
+    software = named(remote, "Device Information")["software revision"]
+    assert (software.value, software.packet + 1) == ("5.0.2", 637)
+    assert next(t for t in capture.analysis.gatt.transactions
+                if t.request + 1 == 634).response + 1 == 637
+    version = named(remote, "Controller Version")
+    assert (version["LMP version"].value, version["company"].value,
+            version["LMP subversion"].value) == ("9 (Bluetooth 5.0)", "0x0211 Telink", "0x1C1C")
+    assert named(remote, "Advertising")["appearance"].value == "0x0180 (Remote Control)"
+    assert tracker.extended_reports == 8
+    assert all(f.basis != "inferred" for d in tracker.devices.values() for f in d.identity.facts)
+    assert capture.info(632).endswith("PnP ID: vendor 0x057A, product 0x00B8, version 1.1.0")
+    group = next(f for f in flatten(capture.decode(632).fields) if f.name.startswith("PnP ID"))
+    assert group.name == "PnP ID" and len(group.children) == 4

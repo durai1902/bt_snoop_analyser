@@ -1,6 +1,8 @@
 """Cancelled connections, carried-over names, numbered connections and bad timestamps."""
 import struct
 
+import pytest
+
 from atvv_traffic import frames, session, sine
 from conftest import EPOCH, build
 from traffic import IN, OUT, att, connected, disconnected, event, l2cap, records
@@ -98,3 +100,66 @@ def test_bad_timestamps_and_clock_steps(make_capture):
     assert compile_filter("frame.time_relative >= 1")(context).sum() == 5
     assert compile_filter('frame.time >= "00:00:00"')(context).sum() == 4
     assert {"Records with invalid timestamps (2)", "Capture clock changed (1)"} <= set(titles(capture))
+
+
+def credit_channel(result=0, destination=0x41):
+    request = struct.pack("<BBHHHHHH", 0x14, 1, 10, 0x25, 0x40, 100, 100, 5)
+    response = struct.pack("<BBHHHHHH", 0x15, 1, 10, destination, 100, 100, 5, result)
+    return [connected(), l2cap(OUT, 5, request), l2cap(IN, 5, response),
+            l2cap(OUT, 0x41, b"abc"), l2cap(IN, 0x40, b"xyz")]
+
+
+def test_le_credit_based_channel_names_both_directions(make_capture):
+    capture = load(make_capture, credit_channel())
+    assert [capture.protocol(i) for i in (3, 4)] == ["OTS", "OTS"]
+    assert not any(key[1] == "request" for key in capture.analysis.channels if len(key) == 3)
+    refused = load(make_capture, credit_channel(result=2, destination=0))
+    assert refused.protocol(3) == "L2CAP" and refused.protocol(4) == "OTS"  # source CID is ours
+    zero = load(make_capture, credit_channel(result=0, destination=0))
+    assert zero.protocol(3) == "L2CAP"
+
+
+def test_enhanced_credit_based_channels(make_capture):
+    request = struct.pack("<BBHHHHHHH", 0x17, 2, 12, 0x27, 100, 100, 5, 0x40, 0x42)
+    response = struct.pack("<BBHHHHHHH", 0x18, 2, 12, 100, 100, 5, 0, 0x51, 0x52)
+    capture = load(make_capture, [connected(), l2cap(OUT, 5, request), l2cap(IN, 5, response),
+                                  l2cap(OUT, 0x51, b"a"), l2cap(OUT, 0x52, b"b"),
+                                  l2cap(IN, 0x42, b"c")])
+    assert [capture.protocol(i) for i in (3, 4, 5)] == ["EATT"] * 3
+
+
+def test_empty_capture_counts_as_open(make_capture, tmp_path, monkeypatch):
+    import os
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    pytest.importorskip("PySide6")
+    from PySide6.QtWidgets import QApplication
+    from btsnoop_analyzer.gui import export_dialog
+    from btsnoop_analyzer.gui.main_window import MainWindow
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow()
+    calls = []
+    monkeypatch.setattr(export_dialog, "run", lambda *args: calls.append(args) or "")
+
+    def open_and_wait(path):
+        window.open_file(str(path))
+        for _ in range(1000):
+            app.processEvents()
+            if (window.capture is not None and window._thread is None
+                    and window.capture.reader.path == path):
+                return
+            QApplication.instance().thread().msleep(10)
+        raise AssertionError("capture did not load")
+
+    empty = make_capture(build([]))
+    open_and_wait(empty)
+    first = window.capture
+    assert first is not None and len(first) == 0
+    window._export()  # an empty capture is still open
+    assert len(calls) == 1
+    window.show_issues()
+    assert window.tree.tree.currentItem() is window.tree.issue_root
+    other = tmp_path / "other.bin"
+    other.write_bytes(build(records([connected()])))
+    open_and_wait(other)
+    assert window.capture is not first and len(window.capture) == 1
+    assert first.reader._file.closed  # the empty capture was released

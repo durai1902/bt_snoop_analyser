@@ -16,6 +16,88 @@ from .packet_table import PACKET_COLUMNS, PacketTableModel
 OFFSET_ROLE = Qt.ItemDataRole.UserRole
 
 
+class PacketDetail(QSplitter):
+    """Decoded fields above a hex dump, for one packet; shared by the Packets and Tree tabs."""
+
+    def __init__(self, parent=None):
+        super().__init__(Qt.Orientation.Vertical, parent)
+        self.capture = None
+        self.fields = QTreeWidget()
+        self.fields.setFont(mono_font())
+        self.fields.setHeaderLabels(["Field", "Value", "Raw", "Offset", "Length", "Description"])
+        self.fields.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        for column, width in enumerate((260, 340, 220, 60, 60)):
+            self.fields.setColumnWidth(column, width)
+        self.hex = HexViewer()
+        self.addWidget(self.fields)
+        self.addWidget(self.hex)
+        self.setSizes([250, 160])
+        self._buffers, self._shown = {False: b"", True: b""}, False
+        self.fields.currentItemChanged.connect(self._highlight)
+        self.hex.byte_clicked.connect(self._select_field_at)
+
+    def clear(self):
+        self.fields.clear()
+        self.hex.set_data(b"")
+
+    def show_packet(self, capture, packet):
+        self.capture = capture
+        data = capture.data(packet)
+        decoded = capture.decode(packet)
+        self.fields.clear()
+        self.hex.set_data(data)
+        self._buffers = {False: data, True: decoded.reassembled}
+        self._shown = False
+        for field in decoded.fields:
+            self._add(self.fields.invisibleRootItem(), field)
+        errors = decoded.errors + [
+            e.message for e in capture.reader.errors if e.record == packet + 1]
+        for message in errors:
+            self.fields.addTopLevelItem(QTreeWidgetItem(["Decode error", message]))
+        self.fields.expandAll()
+
+    def select(self, name):
+        """Select the first field with this name, which also highlights its bytes."""
+        iterator = QTreeWidgetItemIterator(self.fields)
+        while item := iterator.value():
+            if item.text(0) == name:
+                self.fields.setCurrentItem(item)
+                return True
+            iterator += 1
+        return False
+
+    def _add(self, parent, field):
+        raw = self._buffers[field.reassembled][field.offset:field.offset + field.length]
+        shown = raw[:24].hex(" ") + (" …" if len(raw) > 24 else "")
+        item = QTreeWidgetItem(parent, [field.name, field.value, shown, str(field.offset),
+                                        str(field.length), field.description])
+        item.setData(0, OFFSET_ROLE, (field.offset, field.length, field.reassembled))
+        for child in field.children:
+            self._add(item, child)
+
+    def _highlight(self, item, _=None):
+        span = item.data(0, OFFSET_ROLE) if item else None
+        if span:
+            offset, length, reassembled = span
+            if reassembled != self._shown:  # switch between record and rebuilt PDU
+                self._shown = reassembled
+                self.hex.set_data(self._buffers[reassembled])
+            self.hex.highlight(offset, length)
+
+    def _select_field_at(self, offset):
+        """Select the narrowest field covering a byte clicked in the hex dump."""
+        best, best_length = None, None
+        iterator = QTreeWidgetItemIterator(self.fields)
+        while item := iterator.value():
+            span = item.data(0, OFFSET_ROLE)
+            if span and span[2] == self._shown and span[0] <= offset < span[0] + span[1]:
+                if best is None or span[1] <= best_length:
+                    best, best_length = item, span[1]
+            iterator += 1
+        if best:
+            self.fields.setCurrentItem(best)
+
+
 class PacketView(QWidget):
     def __init__(self, options, parent=None):
         super().__init__(parent)
@@ -24,17 +106,12 @@ class PacketView(QWidget):
         self.table = Table()
         self.table.setModel(self.model)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-        self.fields = QTreeWidget()
-        self.fields.setFont(mono_font())
-        self.fields.setHeaderLabels(["Field", "Value", "Raw", "Offset", "Length", "Description"])
-        self.fields.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        for column, width in enumerate((260, 340, 220, 60, 60)):
-            self.fields.setColumnWidth(column, width)
-        self.hex = HexViewer()
+        self.detail = PacketDetail()
+        self.fields, self.hex = self.detail.fields, self.detail.hex
         splitter = QSplitter(Qt.Orientation.Vertical)
-        for widget in (self.table, self.fields, self.hex):
+        for widget in (self.table, self.detail):
             splitter.addWidget(widget)
-        splitter.setSizes([420, 250, 160])
+        splitter.setSizes([420, 410])
         self.banner = QWidget()
         row = QHBoxLayout(self.banner)
         row.setContentsMargins(4, 2, 4, 2)
@@ -56,8 +133,6 @@ class PacketView(QWidget):
         layout.addWidget(splitter, 1)
         self.table.selectionModel().currentRowChanged.connect(
             lambda current, _: self._show(current.row()))
-        self.fields.currentItemChanged.connect(self._highlight)
-        self.hex.byte_clicked.connect(self._select_field_at)
 
     def set_capture(self, capture):
         self.capture = capture
@@ -139,8 +214,7 @@ class PacketView(QWidget):
     def _list(self, packets, selected):
         self._shown_packets = packets
         self.model.set_packets(self.capture, packets, PACKET_COLUMNS)
-        self.fields.clear()
-        self.hex.set_data(b"")
+        self.detail.clear()
         if len(packets):
             self.goto(selected if selected is not None and self.model.row_of(selected) >= 0
                       else packets[0])
@@ -163,50 +237,8 @@ class PacketView(QWidget):
         self.table.scrollTo(index, QAbstractItemView.ScrollHint.PositionAtCenter)
 
     def _show(self, row):
-        if row < 0 or self.capture is None:
-            return
-        packet = self.model.packet(row)
-        data = self.capture.data(packet)
-        decoded = self.capture.decode(packet)
-        self.fields.clear()
-        self.hex.set_data(data)
-        self._buffers = {False: data, True: decoded.reassembled}
-        self._shown = False
-        for field in decoded.fields:
-            self._add(self.fields.invisibleRootItem(), field)
-        errors = decoded.errors + [
-            e.message for e in self.capture.reader.errors if e.record == packet + 1]
-        for message in errors:
-            self.fields.addTopLevelItem(QTreeWidgetItem(["Decode error", message]))
-        self.fields.expandAll()
-
-    def _add(self, parent, field):
-        raw = self._buffers[field.reassembled][field.offset:field.offset + field.length]
-        shown = raw[:24].hex(" ") + (" …" if len(raw) > 24 else "")
-        item = QTreeWidgetItem(parent, [field.name, field.value, shown, str(field.offset),
-                                        str(field.length), field.description])
-        item.setData(0, OFFSET_ROLE, (field.offset, field.length, field.reassembled))
-        for child in field.children:
-            self._add(item, child)
-
-    def _highlight(self, item, _=None):
-        span = item.data(0, OFFSET_ROLE) if item else None
-        if span:
-            offset, length, reassembled = span
-            if reassembled != self._shown:  # switch between record and rebuilt PDU
-                self._shown = reassembled
-                self.hex.set_data(self._buffers[reassembled])
-            self.hex.highlight(offset, length)
+        if row >= 0 and self.capture is not None:
+            self.detail.show_packet(self.capture, self.model.packet(row))
 
     def _select_field_at(self, offset):
-        """Select the narrowest field covering a byte clicked in the hex dump."""
-        best, best_length = None, None
-        iterator = QTreeWidgetItemIterator(self.fields)
-        while item := iterator.value():
-            span = item.data(0, OFFSET_ROLE)
-            if span and span[2] == self._shown and span[0] <= offset < span[0] + span[1]:
-                if best is None or span[1] <= best_length:
-                    best, best_length = item, span[1]
-            iterator += 1
-        if best:
-            self.fields.setCurrentItem(best)
+        self.detail._select_field_at(offset)

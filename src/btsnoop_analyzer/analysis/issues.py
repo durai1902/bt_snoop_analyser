@@ -12,12 +12,14 @@ from dataclasses import dataclass, field
 from ..decoders import att, hci, l2cap, smp
 from ..decoders.hci_names import LE_SUBEVENTS, error_name, event_name, opcode_name
 from ..profiles import atvv, atvv_frames
+from .identity import NOT_TRACKED
 from . import session
 
 ERROR, WARNING, INFO = "Error", "Warning", "Info"
 PROTOCOL_ERROR, FAILURE, HEURISTIC = "Protocol error", "Reported failure", "Heuristic"
 CATEGORIES = {"Connection": "Connection Issues", "Pairing": "Pairing Issues",
-              "GATT": "GATT Issues", "Protocol": "Protocol Errors", "Timing": "Timing Anomalies", "Voice": "Voice Issues"}
+              "GATT": "GATT Issues", "Protocol": "Protocol Errors", "Timing": "Timing Anomalies", "Voice": "Voice Issues",
+              "Devices": "Device Findings"}
 
 ATT_TIMEOUT = 30.0  # Core Vol 3 Part F 3.3.3
 SMP_TIMEOUT = 30.0
@@ -71,7 +73,7 @@ class Detector:
     def run(self):
         if len(self.capture):
             for rule in (self.connections, self.commands, self.pairing, self.transactions,
-                         self.att_errors, self.repeats, self.voice_codecs, self.voice_frames, self.malformed, self.unknown, self.drops,
+                         self.att_errors, self.repeats, self.voice_codecs, self.voice_frames, self.identity, self.malformed, self.unknown, self.drops,
                          self.clock):
                 rule()
         order = {ERROR: 0, WARNING: 1, INFO: 2}
@@ -119,6 +121,29 @@ class Detector:
                              ["Check each disconnection reason", "Check bonding information on "
                               "both sides"], links[0].number)
                     break
+
+    # -- device identity ---------------------------------------------------
+    def identity(self):
+        """A device that reports different identity values at different times."""
+        for device in self.a.tracker.devices.values():
+            evidence, packets = [], []
+            for group, facts in device.identity.groups():
+                if group in NOT_TRACKED:
+                    continue
+                for fact in facts:
+                    values = device.identity.history(fact.name, group)
+                    if len(values) > 1:
+                        shown = [("(value not shown)" if fact.name == "serial number" else v.value)
+                                 + f" ({self.at(v.packet)})" for v in values]
+                        evidence.append(f"{fact.name}: " + " -> ".join(shown))
+                        packets += [v.packet for v in values]
+            if evidence:
+                self.add("Devices", INFO, HEURISTIC, "Device identity changed", packets,
+                         f"{device.address} reported different identity values on different "
+                         "occasions. Older values are kept next to the newest.", evidence,
+                         ["Check whether the device was updated or replaced between the "
+                          "connections", "Compare the addresses: another unit may use the same "
+                          "address"])
 
     def commands(self):
         capture, pending = self.capture, {}

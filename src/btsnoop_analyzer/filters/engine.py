@@ -66,6 +66,23 @@ class Context:
         self.handle = handles[self.connection]  # connection -1 picks the sentinel
 
 
+def _device_number(name):
+    """Identity number of the peer of each connection (the newest value), as a column."""
+    def select(c):
+        tracker = c.capture.analysis.tracker
+        values = np.full(len(tracker.connections) + 1, -1, dtype=np.int64)  # last: no connection
+        for connection in tracker.connections:
+            device = tracker.devices.get(connection.peer)
+            for group in ("PnP ID", "EIR Device ID"):
+                fact = device.identity.latest(name, group) if device else None
+                if fact is not None and fact.number is not None:
+                    values[connection.number] = fact.number
+                    break
+        found = values[c.connection]
+        return found, found >= 0
+    return _numeric(select)
+
+
 VOICE_STATUS = ("ok", "truncated", "missing", "orphan", "oversized", "bad_header",
                 "inconsistent", "stall")
 
@@ -303,6 +320,8 @@ FIELDS = {
     "att.uuid": _text(lambda c, i: c.capture.analysis.attribute_label(i)),
     "smp.code": _where("opcode", lambda c: (c.kind == session.SMP) & (c.opcode >= 0)),
     "device.address": _equality(_address),
+    "device.vendor_id": _device_number("vendor ID"),
+    "device.product_id": _device_number("product ID"),
     "protocol": _equality(_protocol),
     "direction": _equality(_direction),
     "frame.number": _numeric(lambda c: (np.arange(1, c.size + 1), np.ones(c.size, dtype=bool))),

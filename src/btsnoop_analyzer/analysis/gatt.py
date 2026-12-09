@@ -40,6 +40,18 @@ class Transaction:
 
 
 @dataclass
+class Read:
+    """An attribute value seen in a response or notification, kept for identity facts."""
+    connection: int
+    handle: int  # -1 for Read Multiple
+    value: bytes
+    packet: int  # the response (the last one, when Read Blob completed the value)
+    kind: str  # read, type, multiple, notification
+    offset: int | None  # of the value inside the ATT PDU; None once pieces were joined
+    handles: tuple = ()  # Read Multiple
+
+
+@dataclass
 class Database:
     attributes: dict = field(default_factory=dict)
     operations: dict = field(default_factory=lambda: defaultdict(lambda: array("L")))  # handle
@@ -79,6 +91,8 @@ class GattAnalyzer:
         self.transactions: list[Transaction] = []
         self.orphans: list[int] = []  # responses with no matching request
         self.overlaps: list[tuple] = []  # (earlier request, new request, connection)
+        self.reads: list[Read] = []  # values read from peer servers, for identity facts
+        self._blobs: dict[tuple, Read] = {}  # (connection, handle) -> read a Read Blob extends
         self._pending: dict[tuple, tuple] = {}  # (conn, server, is indication) -> (txn, pdu)
 
     def feed(self, i, connection, received, timestamp, pdu):
@@ -112,9 +126,35 @@ class GattAnalyzer:
                     txn.error = att.error_name(pdu[4])
                 else:
                     self._learn(db, connection, request, pdu)
+                    if server == "peer":
+                        self._observe(i, connection.number, txn, request, pdu)
+        if opcode in (0x1B, 0x1D) and server == "peer" and handle >= 0 and len(pdu) > 3:
+            self.reads.append(Read(connection.number, handle, bytes(pdu[3:]), i,
+                                   "notification", 3))
         if handle >= 0:
             db.operations[handle].append(i)
         return server, handle
+
+    def _observe(self, i, number, txn, request, response):
+        """Keep attribute values from read responses; identity is worked out after the pass."""
+        opcode, key = response[0], (number, txn.handle)
+        if opcode == 0x0B or (opcode == 0x0D and len(request) >= 5 and u16(request, 3) == 0):
+            read = Read(number, txn.handle, bytes(response[1:]), i, "read", 1)
+            self.reads.append(read)
+            self._blobs[key] = read
+        elif opcode == 0x0D and len(request) >= 5:
+            earlier = self._blobs.get(key)
+            if earlier and len(earlier.value) == u16(request, 3):  # continues the value
+                earlier.value += bytes(response[1:])
+                earlier.packet, earlier.offset = i, None
+        elif opcode == 0x09 and len(response) > 2:
+            size = response[1]
+            for n, entry in enumerate(_entries(response)):
+                self.reads.append(Read(number, u16(entry, 0), bytes(entry[2:]), i, "type",
+                                       2 + n * size + 2))
+        elif opcode == 0x0F and len(request) >= 3:
+            handles = tuple(u16(request, o) for o in range(1, len(request) - 1, 2))
+            self.reads.append(Read(number, -1, bytes(response[1:]), i, "multiple", 1, handles))
 
     def _learn(self, db, connection, request, response):
         opcode = response[0]

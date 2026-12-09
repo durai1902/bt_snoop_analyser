@@ -29,6 +29,13 @@ class Frames:
 
 
 @dataclass
+class FactDetail:
+    """Right panel shows one identity fact above the decoded packet it came from."""
+    fact: object
+    changes: int = 1  # distinct values seen for this name
+
+
+@dataclass
 class Packets:
     """Right panel shows a packet table."""
     packets: object

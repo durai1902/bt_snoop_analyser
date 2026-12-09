@@ -1,7 +1,8 @@
 """HCI command, event, ACL, SCO and ISO decoding. Never raises on bad input."""
+from ..analysis.identity import appearance_text, company_text, product_version
 from . import hci_params as P
 from .field import Cursor, Decoded, Field, Truncated
-from .hci_names import error_name, event_name, opcode_name
+from .hci_names import COMPANIES, error_name, event_name, opcode_name
 
 COMMAND, ACL, SCO, EVENT, ISO = 1, 2, 3, 4, 5
 TYPE_NAMES = {COMMAND: "Command", ACL: "ACL", SCO: "SCO", EVENT: "Event", ISO: "ISO"}
@@ -98,7 +99,7 @@ def _rest(cursor, out, name="Remaining Parameters"):
         _take(cursor, out, name, 0, "bytes", "Not decoded")
 
 
-def _ad_structures(cursor, out, length):
+def _ad_structures(cursor, out, length, eir=False):
     """Advertising data: length, type, value triplets."""
     end = cursor.pos + length
     while cursor.pos < end:
@@ -107,8 +108,20 @@ def _ad_structures(cursor, out, length):
             break
         _, block = cursor.take(size[0])
         ad_type, value = block[0], block[1:]
+        number = int.from_bytes(value[:2], "little")
         if ad_type in (0x08, 0x09):
             name, text = "Local Name", value.decode("utf-8", "replace")
+        elif ad_type == 0x19 and len(value) >= 2:
+            name, text = "Appearance", appearance_text(number)
+        elif ad_type == 0xFF and len(value) >= 2:
+            name = "Manufacturer Specific Data"
+            text = f"company {company_text(number, COMPANIES)}, data {value[2:].hex(' ')}"
+        elif eir and ad_type == 0x10 and len(value) == 8:  # in LE advertising this is the TK
+            name = "Device ID"
+            source, vendor, product, version = (int.from_bytes(value[n:n + 2], "little")
+                                                for n in (0, 2, 4, 6))
+            text = (f"source {source}, vendor 0x{vendor:04X}, product 0x{product:04X}, "
+                    f"version {product_version(version)}")
         else:
             name, text = f"AD Type 0x{ad_type:02X}", value.hex(" ")
         out.append(Field(name, text, start, size[0] + 1))
@@ -145,6 +158,20 @@ def _advertising_reports(cursor, out):
                          children=report))
 
 
+def _extended_reports(cursor, out):
+    for n in range(_take(cursor, out, "Number of Reports", 1)):
+        start, report = cursor.pos, []
+        _take(cursor, report, "Event Type", 2)
+        _layout(cursor, report, (("Address Type", 1, "u"), ("Address", 6, "addr"),
+                                 ("Primary PHY", 1, "u"), ("Secondary PHY", 1, "u"),
+                                 ("Advertising SID", 1, "u"), ("TX Power", 1, "u"),
+                                 ("RSSI", 1, "rssi"), ("Periodic Advertising Interval", 2, "u"),
+                                 ("Direct Address Type", 1, "u"), ("Direct Address", 6, "addr")))
+        _ad_structures(cursor, report, _take(cursor, report, "Data Length", 1))
+        out.append(Field(f"Report {n + 1}", report[2].value, start, cursor.pos - start,
+                         children=report))
+
+
 def _event(cursor, out):
     code = _take(cursor, out, "Event Code", 1)
     out[-1].value = f"{event_name(code)} (0x{code:02X})"
@@ -173,8 +200,13 @@ def _event(cursor, out):
         out[-1].value = f"{event_name(0x3E00 | sub)} (0x{sub:02X})"
         if sub == 0x02:
             _advertising_reports(params, out)
+        elif sub == 0x0D:
+            _extended_reports(params, out)
         else:
             _layout(params, out, P.LE_EVENTS.get(sub, ()))
+    elif code == 0x2F:
+        _layout(params, out, P.INQUIRY_RESULT_EIR)
+        _ad_structures(params, out, params.remaining, eir=True)
     else:
         _layout(params, out, P.EVENTS.get(code, ()))
     _rest(params, out)

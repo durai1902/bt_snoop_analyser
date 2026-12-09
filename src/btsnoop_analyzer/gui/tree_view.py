@@ -3,6 +3,7 @@ from datetime import datetime
 
 import numpy as np
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QPalette
 from PySide6.QtWidgets import (QHeaderView, QLineEdit, QPlainTextEdit, QSplitter,
                                QStackedWidget, QStyle, QStyleFactory, QTreeWidget,
                                QTreeWidgetItem, QVBoxLayout, QWidget)
@@ -16,7 +17,8 @@ from . import issue_nodes, protocol_nodes, statistics_nodes
 from .audio_panel import AudioPanel
 from .common import Table, mono_font
 from .frames_panel import FramesPanel
-from .content import AudioSessions, Frames, Listing, Packets, Rows, number as _number, pairs as _pairs
+from .identity_panel import IdentityPanel
+from .content import AudioSessions, FactDetail, Frames, Listing, Packets, Rows, number as _number, pairs as _pairs
 from .rows_model import RowsModel
 
 NODE_ROLE = Qt.ItemDataRole.UserRole
@@ -70,22 +72,33 @@ class TreeTab(QSplitter):
         self.frames = FramesPanel()
         self.frames.packet_activated.connect(self.packet_activated)
         self.details.addWidget(self.frames)
+        self.identity = IdentityPanel()
+        self.details.addWidget(self.identity)
 
         self.addWidget(self.tree)
         self.addWidget(self.details)
-        self.setSizes([380, 820])
+        self.setSizes([520, 700])
         self.tree.currentItemChanged.connect(self._select)
         self.search.returnPressed.connect(lambda: self.model.set_filter(self.search.text()))
         self.search.textChanged.connect(lambda t: t or self.model.set_filter(""))
         self.table.doubleClicked.connect(
             lambda index: self.packet_activated.emit(self.model.packet(index.row())))
         self.rows.doubleClicked.connect(self._activate_row)
+        self.tree.itemDoubleClicked.connect(self._activate_item)
 
-    def _node(self, parent, label, content=None, folder=True):
+    def _node(self, parent, label, content=None, folder=True, muted=False, tooltip=""):
+        """muted: a value that is inferred or carried over, shown in the secondary style."""
         item = QTreeWidgetItem(parent, [label])
         icon = QStyle.StandardPixmap.SP_DirIcon if folder else QStyle.StandardPixmap.SP_FileIcon
         item.setIcon(0, self.style().standardIcon(icon))
         item.setData(0, NODE_ROLE, content)
+        if muted:
+            font = item.font(0)
+            font.setItalic(True)
+            item.setFont(0, font)
+            item.setForeground(0, self.palette().color(QPalette.ColorRole.PlaceholderText))
+        if tooltip:
+            item.setToolTip(0, tooltip)
         return item
 
     def _leaves(self, parent, rows):
@@ -216,11 +229,21 @@ class TreeTab(QSplitter):
         elif isinstance(content, Frames):
             self.frames.set_content(self.capture, content.connection, content.session)
             self.details.setCurrentWidget(self.frames)
-            status += f"    {self.frames.model.rowCount()} frames (inferred)"
+            basis = self.capture.analysis.voice_basis(content.connection)
+            status += f"    {self.frames.model.rowCount()} frames ({basis})"
+        elif isinstance(content, FactDetail):
+            self.identity.set_fact(self.capture, content)
+            self.details.setCurrentWidget(self.identity)
+            status += "    double-click to open the packet"
         else:
             self.text.setPlainText("\n".join(content.lines) if content else "")
             self.details.setCurrentIndex(0)
         self.node_selected.emit(status)
+
+    def _activate_item(self, item, _=None):
+        content = item.data(0, NODE_ROLE)
+        if isinstance(content, FactDetail):
+            self.packet_activated.emit(content.fact.packet)
 
     def _activate_row(self, index):
         packet = self.rows_model.packet(index.row())

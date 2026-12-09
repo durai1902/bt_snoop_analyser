@@ -36,6 +36,8 @@ _LAYOUTS = {  # signal code -> 16-bit parameter names
     0x14: ("SPSM", "Source CID", "MTU", "MPS", "Initial Credits"),
     0x15: ("Destination CID", "MTU", "MPS", "Initial Credits", "Result"),
     0x16: ("CID", "Credits"),
+    0x17: ("SPSM", "MTU", "MPS", "Initial Credits"),
+    0x18: ("MTU", "MPS", "Initial Credits", "Result"),
 }
 
 

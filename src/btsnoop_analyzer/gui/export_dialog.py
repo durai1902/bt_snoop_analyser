@@ -4,7 +4,7 @@ from pathlib import Path
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
                                QFormLayout, QMessageBox)
 
-from ..exporters import csv_exporter, html_report, json_exporter
+from ..exporters import csv_exporter, html_report, identity_export, json_exporter
 from ..exporters.common import ExportCancelled
 from ..profiles import atvv_audio
 from .audio_panel import WARNING
@@ -13,8 +13,9 @@ from .common import Progress
 REPORT, PACKETS, STATISTICS, ISSUES = ("Analysis report", "Packets", "Statistics",
                                        "Issue report")
 VOICE = "Voice sessions (WAV)"
+DEVICES = "Device identity"
 FORMATS = {REPORT: ("HTML",), PACKETS: ("CSV", "JSON"), STATISTICS: ("CSV", "JSON"),
-           ISSUES: ("HTML", "CSV", "JSON"), VOICE: ("WAV",)}
+           ISSUES: ("HTML", "CSV", "JSON"), DEVICES: ("CSV", "JSON"), VOICE: ("WAV",)}
 
 
 class ExportDialog(QDialog):
@@ -57,6 +58,9 @@ def write(capture, what, fmt, path, packets=(), include_keys=False, mask_values=
     module = csv_exporter if fmt == "CSV" else json_exporter
     if what == VOICE:
         write_voice(capture, path, progress)
+    elif what == DEVICES:
+        (identity_export.export_csv if fmt == "CSV" else identity_export.export_json)(
+            capture, path)
     elif what == PACKETS:
         module.export_packets(capture, packets, path, include_keys, mask_values, progress)
     elif what == STATISTICS:

@@ -4,6 +4,7 @@ from collections import Counter, defaultdict
 from functools import lru_cache
 
 from ..analysis import session
+from ..analysis.identity import product_version
 from ..decoders import att, hci, l2cap, smp
 from ..decoders.field import Decoded, Field, flatten
 from ..profiles import atvv_frames
@@ -136,6 +137,7 @@ class Capture:
                     text += f" [{label}]"
             if value := att.value_of(a.payload(i)):
                 text += f", {len(value)} bytes"
+            text += self._pnp_text(i)
             voice = a.voice.voices.get(a.connection[i])
             if voice and i in voice.messages:
                 note = "" if a.voice_confirmed(a.connection[i]) else " (inferred)"
@@ -148,6 +150,42 @@ class Capture:
         if kind == session.SIGNALING and opcode >= 0:
             return l2cap.signal_name(opcode)
         return f"L2CAP data, CID 0x{a.cid[i]:04X}, {len(a.payload(i))} bytes"
+
+    def _pnp_text(self, i) -> str:
+        """", PnP ID: vendor 0x057A, ..." for a packet that carries a PnP ID, else "".
+
+        att.value_of knows only some PDUs, so the facts decide: they were found in this packet.
+        """
+        found = {f.name: f for f in self.analysis.identity_facts.get(i, ()) if f.group == "PnP ID"}
+        if len(found) < 4:
+            return ""
+        title = "PnP ID (inferred)" if found["vendor ID"].basis == "inferred" else "PnP ID"
+        return (f", {title}: vendor 0x{found['vendor ID'].number:04X}, "
+                f"product 0x{found['product ID'].number:04X}, "
+                f"version {product_version(found['product version'].number, raw=False)}")
+
+    def _identity_fields(self, i, base, reassembled):
+        """Decoded fields for the identity values this packet carries, as children of ATT."""
+        fields, groups = [], {}
+        for fact in self.analysis.identity_facts.get(i, ()):
+            offset = base + fact.offset
+            child = Field(fact.target, fact.value, offset, fact.length, fact.source,
+                          reassembled=reassembled)
+            if fact.group == "PnP ID":
+                title = "PnP ID (inferred)" if fact.basis == "inferred" else "PnP ID"
+            elif fact.target == "System ID":
+                title = "System ID"
+            else:
+                fields.append(child)
+                continue
+            group = groups.get(title)
+            if group is None:
+                group = groups[title] = Field(title, "", offset, 0, reassembled=reassembled)
+                fields.append(group)
+            group.children.append(child)
+            group.length = max(group.length, offset + fact.length - group.offset)
+            group.value = f"{group.length} bytes"
+        return fields
 
     def _decode(self, i):
         a = self.analysis
@@ -184,6 +222,9 @@ class Capture:
                     layers[-1].children.append(group)
             if text := frame.problem_text:
                 errors.append(f"ATVV frame (inferred): {text}")
+        if i in a.identity_facts:
+            start = 4 if reassembled else (5 if indicator else 4) + 4  # the ATT opcode
+            layers[-1].children.extend(self._identity_fields(i, start, bool(reassembled)))
         return Decoded(decoded.fields + layers, errors + more, reassembled)
 
     def close(self):

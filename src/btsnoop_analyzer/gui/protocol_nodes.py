@@ -3,14 +3,16 @@ from array import array
 
 import numpy as np
 
+from ..analysis import identity as identity_module
 from ..analysis import pairing, session
+from ..analysis.identity import CARRIED, INFERRED, product_version
 from ..core.timestamps import format_timestamp
 from ..decoders import att, l2cap, smp
 from ..decoders.uuids import describe
 from ..profiles import atvv, atvv_frames
 from . import issue_nodes
 from . import packet_table as pt
-from .content import AudioSessions, Frames, Listing, Packets, Rows, pairs
+from .content import AudioSessions, FactDetail, Frames, Listing, Packets, Rows, pairs
 
 
 def build(view, root):
@@ -39,23 +41,65 @@ def _event_rows(view, events):
         (e.packet, e.packet + 1, _when(view, e.packet), e.category, e.text) for e in events])
 
 
+def _device_summary(device):
+    found = device.identity.summary()
+    if found is None:
+        return ("-", "-", "-", "-")
+    vendor, product, version, basis = found
+    return (f"0x{vendor:04X}", f"0x{product:04X}", product_version(version, raw=False), basis)
+
+
+def _fact_rows(identity, facts):
+    """Right-panel rows of one group: every value, the older ones marked."""
+    names = list(dict.fromkeys(f.name for f in facts))
+    rows = []
+    for name in names:
+        history = [f for f in facts if f.name == name]
+        for n, f in enumerate(history):
+            later = n < len(history) - 1 and (f.group, f.name) not in identity_module.MULTI
+            rows.append((f.packet, f.name, f.value + (" (earlier)" if later else ""), f.raw,
+                         f.source, f.basis or "-", f.packet + 1))
+    return Rows(("Field", "Value", "Raw", "Source", "Basis", "Packet"), rows)
+
+
+def _identity(view, parent, device):
+    identity = device.identity
+    for group, latest in identity.groups():
+        facts = [f for f in identity.facts if f.group == group]
+        first = latest[0]
+        pnp = group == "PnP ID"
+        label = f"{group}   [{first.tag}]" if pnp else group
+        node = view._node(parent, label, _fact_rows(identity, facts),
+                          muted=pnp and first.basis in (INFERRED, CARRIED),
+                          tooltip=first.note() if pnp else "")
+        for fact in latest:
+            changes = identity.changed(fact)
+            text = f"{fact.name}: {fact.value}" + (
+                f" (changed, {changes} values)" if changes > 1 else "") + f"    [{fact.tag}]"
+            view._node(node, text, FactDetail(fact, changes), folder=False,
+                       muted=fact.basis in (INFERRED, CARRIED), tooltip=fact.note())
+
+
 def _devices(view, root):
     tracker = view.capture.analysis.tracker
     if not tracker.devices:
         return
     parent = view._node(root, f"Devices ({len(tracker.devices)})", Rows(
-        ("Address", "Side", "Type", "Name", "Connections", "Adv reports"),
+        ("Address", "Side", "Type", "Name", "Connections", "Adv reports", "Vendor ID",
+         "Product ID", "Version", "PnP Source"),
         [(None, d.address, "local" if d.local else "remote", d.address_type, d.name,
-          len(d.connections), d.advertising_reports) for d in tracker.devices.values()]))
+          len(d.connections), d.advertising_reports, *_device_summary(d))
+         for d in tracker.devices.values()]))
     for device in tracker.devices.values():
         title = f"{device.address}" + (f" => {device.name}" if device.name else "")
         rows = [("address", device.address), ("side", "local" if device.local else "remote"),
                 ("address type", device.address_type or "-"), ("name", device.name or "-"),
-                *device.properties.items(), ("connections", len(device.connections))]
+                ("connections", len(device.connections))]
         if device.advertising_reports:
             rows.append(("advertising reports", device.advertising_reports))
         node = view._node(parent, title, Listing(pairs(rows)))
         view._leaves(node, rows[1:])
+        _identity(view, node, device)
         packets = merge(*(tracker.connections[n].packets for n in device.connections))
         if packets:
             view._node(node, f"Related Packets ({len(packets)})",

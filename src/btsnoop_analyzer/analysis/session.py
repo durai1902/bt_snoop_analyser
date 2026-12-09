@@ -4,8 +4,10 @@ from collections import defaultdict
 
 from ..decoders import att, hci, l2cap
 from ..profiles.atvv import AtvvDetector
+from ..decoders.hci_names import COMPANIES
 from .connections import ConnectionTracker, u16
 from .gatt import GattAnalyzer
+from .identity import read_facts
 
 NO_PDU, ATT, SMP, SIGNALING, OTHER, FRAGMENT = range(6)
 
@@ -30,6 +32,7 @@ class Analysis:
         self.by_opcode = defaultdict(lambda: array("L"))  # (kind, opcode) -> packets
         self.malformed = []  # (packet, message) HCI header problems
         self.smp_events = []  # (packet, connection number, text)
+        self.identity_facts: dict[int, list] = defaultdict(list)  # packet -> facts decoded there
         self.channels: dict[tuple, str] = {}  # (connection, cid) -> protocol name
         self._pending: dict[tuple, tuple] = {}  # (handle, received) -> (packets, bytearray)
 
@@ -142,21 +145,56 @@ class Analysis:
 
     def _signal(self, connection, pdu):
         """Remember which protocol each dynamic channel carries."""
-        if len(pdu) >= 8 and pdu[0] in (0x02, 0x14):
+        number, code = connection.number, pdu[0]
+        if len(pdu) >= 8 and code in (0x02, 0x14):
             psm, source = u16(pdu, 4), u16(pdu, 6)
             name = l2cap.PSMS.get(psm, f"PSM 0x{psm:04X}")
-            self.channels[connection.number, source] = name
-            self.channels[connection.number, "request", pdu[1]] = name
-        elif len(pdu) >= 8 and pdu[0] == 0x03:
+            self.channels[number, source] = name
+            self.channels[number, "request", pdu[1]] = name
+        elif len(pdu) >= 12 and code == 0x17:  # Enhanced Credit Based: up to five source CIDs
+            psm = u16(pdu, 4)
+            name = l2cap.PSMS.get(psm, f"PSM 0x{psm:04X}")
+            for offset in range(12, len(pdu) - 1, 2):
+                if source := u16(pdu, offset):
+                    self.channels[number, source] = name
+            self.channels[number, "request", pdu[1]] = name
+        elif len(pdu) >= 14 and code == 0x15:  # LE Credit Based response
+            name = self.channels.pop((number, "request", pdu[1]), None)
+            if name and u16(pdu, 12) == 0 and (destination := u16(pdu, 4)):
+                self.channels[number, destination] = name
+        elif len(pdu) >= 12 and code == 0x18:  # Enhanced Credit Based response
+            name = self.channels.pop((number, "request", pdu[1]), None)
+            if name and u16(pdu, 10) in (0, 0x0004):  # 0x0004: some channels refused (CID 0)
+                for offset in range(12, len(pdu) - 1, 2):
+                    if destination := u16(pdu, offset):
+                        self.channels[number, destination] = name
+        elif len(pdu) >= 8 and code == 0x03:
             destination, source = u16(pdu, 4), u16(pdu, 6)
-            name = self.channels.get((connection.number, source))
+            name = self.channels.get((number, source))
             if name:
-                self.channels[connection.number, destination] = name
+                self.channels[number, destination] = name
 
     def finalize(self):
         """Run once after the last packet."""
         repaired = {n for i, n, _ in self.smp_events if self.opcode[i] == 0x01}
         self.gatt.carry_over(self.tracker.connections, repaired)
+        self._identify()
+
+    def _identify(self):
+        """Turn the recorded attribute values into identity facts of each peer device.
+
+        Done once at the end because the basis (confirmed, carried over, inferred) depends
+        on discovery that may come later and on the names carried between connections.
+        """
+        tracker = self.tracker
+        tracker.flush_facts()
+        for read in sorted(self.gatt.reads, key=lambda r: r.packet):
+            db = self.gatt.databases.get((read.connection, "peer"))
+            for fact in read_facts(read, db, COMPANIES):
+                tracker.add_fact(tracker.connections[read.connection], fact)
+                if fact.offset is not None:
+                    self.identity_facts[fact.packet].append(fact)
+        tracker.flush_facts()
 
     # -- queries -----------------------------------------------------------
     def pdu(self, i) -> bytes:

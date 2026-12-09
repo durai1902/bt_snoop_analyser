@@ -49,6 +49,55 @@ Filter syntax: [docs/FILTER_SYNTAX.md](docs/FILTER_SYNTAX.md), also under Help.
 - Relative times and durations ignore records with impossible timestamps, and skip wall
   clock steps (more than a day forward or a minute back). Both are listed as findings.
 
+## Device identity
+
+*Tree → Devices → address* shows who a device says it is. The child nodes appear only
+when there is data: **PnP ID**, **Device Information**, **Controller Version**,
+**Advertising** and **EIR Device ID**. Every value ends with a tag in square brackets:
+where it came from, how sure the tool is, the attribute handle (GATT only) and the
+1-based packet number, for example `[GATT 0x2A50 · confirmed · handle 0x000C · packet 633]`.
+
+| Source | What it gives |
+|---|---|
+| PnP ID (GATT 0x2A50) | vendor ID source, vendor ID, product ID and product version, from Read, Read Blob, Read By Type and Read Multiple responses and from notifications |
+| Device Information (GATT) | manufacturer name, model, serial, hardware, firmware and software revision, System ID (identifier and OUI) |
+| Remote / Local Version | LMP or HCI version, company and subversion from the version events. The company is the **controller** maker and is never mixed with the PnP vendor ID |
+| Advertising | appearance (with its category) and the company IDs in manufacturer data, from legacy and extended reports. The local name is the device name |
+| EIR Device ID | the Device ID record of a BR/EDR Extended Inquiry Result |
+
+The basis says how a value was recognised:
+
+- **confirmed**: discovery in this capture shows the handle's UUID.
+- **carried over**: the UUID comes from an earlier connection's attribute database.
+- **inferred**: PnP ID only. The handle is unknown, and a Read Response from the peer is
+  exactly 7 bytes with source byte 1 or 2. A handle known to be another characteristic is
+  never inferred, nor is anything from a notification or a Read By Type response. Device
+  Information strings are never inferred.
+- no basis: the HCI event itself is authoritative (versions, advertising, EIR).
+
+Inferred and carried-over values are shown in italics with an explanation in the tooltip.
+Product version `0xJJMN` is shown as `JJ.M.N` followed by the raw value; the vendor ID is
+shown as hex, with a name only when the built-in company table has one (Bluetooth SIG
+source only; there is no USB vendor table). LMP and HCI version numbers are shown with
+the Bluetooth version, `12 (Bluetooth 5.3)`; unknown numbers stay bare.
+
+Select a group for a table of every value with its source and basis; older values of a
+field that changed between connections are marked "earlier", the leaf shows the newest and
+"(changed, 2 values)", and Issue Analysis adds an Info finding "Device identity changed".
+Select a value for the fact above the decoded fields and hex dump of its packet, with the
+value's bytes highlighted; double-click to open the packet in the Packets tab. The Devices
+table has Vendor ID, Product ID, Version and PnP Source columns. In the Packets tab a
+response carrying a PnP ID has a decoded "PnP ID" group and an Information column text.
+
+Filters: `device.vendor_id` and `device.product_id` select every packet of the connections
+whose peer has that identity (the newest value). *File → Export → Device identity* writes
+CSV or JSON, and the HTML report has a Device identity table. These include serial numbers,
+like device names. The issue exports do not.
+
+Limits: only values read from the **peer's** GATT server are used. SDP is not supported,
+so SDP PnP Information records are not read. Appearance categories are a short built-in
+list, and a category not in it is shown as the raw value.
+
 ## Capture from a device
 
 *File → Capture from device…* (`Ctrl+D`) fetches the snoop log of an Android device over
@@ -127,7 +176,8 @@ discovery" when the log shows the ATV Voice UUIDs on those handles.
 
 - If no MIC_OPEN is in the log, 8 kHz is assumed and the panel says so.
 - Missing frames (sequence gaps) become silence, so timing stays right. A frame with a
-  lost piece is dropped, and a partial frame at the end is reported.
+  lost piece plays the bytes that arrived, followed by silence, and is reported as
+  truncated; a partial frame at the end is reported too.
 - The capture must include the capability exchange at the start of the connection,
   otherwise the voice service is not recognised at all.
 
@@ -157,7 +207,7 @@ HTML reports contain summaries only, with no packet bytes.
 
 - Encrypted application payloads are not decrypted.
 - SCO and ISO are decoded to their headers only. SDP, RFCOMM and audio profiles are
-  named from their L2CAP channel but not decoded.
+  named from their L2CAP channel but not decoded (SDP is not supported).
 - UUID names are a curated subset of the Bluetooth SIG assigned numbers
   (`decoders/uuids.py`).
 - ATV voice remote recognition is inferred from message patterns and labelled so.

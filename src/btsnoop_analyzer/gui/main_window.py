@@ -127,7 +127,7 @@ class MainWindow(QMainWindow):
         self.capture_dialog.refresh()
 
     def _export(self):
-        if not self.capture:
+        if self.capture is None:
             self.statusBar().showMessage("Open a capture before exporting")
             return
         message = export_dialog.run(self, self.capture, self.packets.listed_packets(),
@@ -140,7 +140,7 @@ class MainWindow(QMainWindow):
         widget.setFocus()
 
     def show_issues(self):
-        if self.capture:
+        if self.capture is not None:
             self.tabs.setCurrentWidget(self.tree)
             self.tree.issue_root.setExpanded(True)
             self.tree.tree.setCurrentItem(self.tree.issue_root)
@@ -162,7 +162,7 @@ class MainWindow(QMainWindow):
 
     def _set_local_time(self, local):
         self.options.local_time = local
-        if self.capture:
+        if self.capture is not None:
             self.tree.set_capture(self.capture, self.tree.statistics, self.capture.issues)
             self.packets.table.viewport().update()
             self.grid.refresh()
@@ -202,7 +202,7 @@ class MainWindow(QMainWindow):
         self.tree.set_capture(capture, statistics, capture.issues)
         for view in (self.bitrate, self.bars, self.grid):
             view.set_capture(statistics)
-        if previous:
+        if previous is not None:
             previous.close()
         self.capture_ready.emit()
 

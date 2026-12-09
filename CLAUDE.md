@@ -31,6 +31,15 @@ Code is in `src/btsnoop_analyzer/`. Nothing outside `gui/` imports Qt.
 
 **Voice audio.** The indexing pass (`profiles/atvv.py`) only records which packets belong to each ATVV session. `profiles/atvv_frames.py` rebuilds and checks frames on demand (cached in `capture.voice_reports`); issues, filters, the Packets tab and the GUI all read that report. Never cut frames out of the concatenated notifications. `profiles/adpcm.py` has two decoder variants, chosen per session from the frame headers. `profiles/atvv_audio.py` decodes from copied bytes (so a worker thread never touches the mmap). Only v0.4 is decoded; anything unverified must be reported as not decodable, never played. WAV output is recorded speech: it needs a warning and stays out of packet exports and reports.
 
+**Device identity.** `analysis/identity.py` defines `Fact` and `Identity` (one per `Device`). Facts
+come from three places, none of them a second pass over packets: `ConnectionTracker` (version
+events, advertising and EIR, which need no basis), `GattAnalyzer.feed` (it only records the
+attribute values it sees as `Read`s), and `Analysis.finalize` (`_identify` turns the `Read`s into
+facts once discovery and carry-over are final, because the basis depends on them). A fact
+carries its source tag, basis and packet; never show or export an identity value without them.
+`Analysis.identity_facts[packet]` lets decoding and the Information column describe the packet
+a value came from, whether or not the value was new.
+
 **Identity rules.**
 - Packet indices are 0-based internally and 1-based wherever shown to a user.
 - HCI handles get reused, so state is keyed by `Connection.number`, not by handle.
@@ -46,6 +55,10 @@ Code is in `src/btsnoop_analyzer/`. Nothing outside `gui/` imports Qt.
 - **Redaction:** `exporters/redaction.py` has its own explicit list of messages that carry secrets, because decoders do not flag all of them (BR/EDR keys, PINs). A new secret-bearing message must be added there and to `secret_traffic()` in `tests/test_exporters.py`. All exported values are derived from the masked copy of the bytes.
 - **Untrusted text:** device names come from the air. HTML output escapes everything; CSV goes through `csv_exporter.safe`.
 - **Honesty of results:** anything inferred from traffic patterns is labelled "inferred", and names reused from an earlier connection "carried over". Each issue is classed as protocol error, reported failure or heuristic, and does not claim a root cause.
+- **Identity basis:** only the PnP ID may be "inferred" (unknown handle, Read Response from the
+  peer, 7 bytes, source byte 1 or 2); strings and System ID need a known handle. The controller
+  company and the PnP vendor ID are different things and are never merged. Names come only from
+  the company table in `decoders/hci_names.py`: extend it from a supplied list, not from memory.
 - **Dynamic tree:** protocol branches with no data are not shown.
 - **No sample-specific values in the application:** counts and addresses from the sample belong only in `tests/test_regression_sample.py` and other sample tests.
 - **Filter syntax** lives in `filters/syntax.py`; `docs/FILTER_SYNTAX.md` is a copy of it, so update both. Documented examples are compile-tested.

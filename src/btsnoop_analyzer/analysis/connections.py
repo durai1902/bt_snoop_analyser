@@ -5,13 +5,9 @@ from dataclasses import dataclass, field
 from ..decoders import hci
 from ..decoders import hci_params as P
 from ..decoders.builder import address
-from ..decoders.hci_names import error_name, opcode_name
-
-COMPANIES = {0x0002: "Intel", 0x000A: "Qualcomm (CSR)", 0x000D: "Texas Instruments",
-             0x000F: "Broadcom", 0x001D: "Qualcomm", 0x0046: "MediaTek", 0x004C: "Apple",
-             0x0059: "Nordic Semiconductor", 0x005D: "Realtek", 0x0075: "Samsung",
-             0x00E0: "Google", 0x0211: "Telink"}
-
+from ..decoders.hci_names import COMPANIES, error_name, opcode_name
+from .identity import (Fact, Identity, ad_structures, advertising_facts, eir_device_id,
+                       pnp_values, version_name)
 
 def company(number: int) -> str:
     return f"0x{number:04X} {COMPANIES.get(number, '')}".strip()
@@ -37,6 +33,7 @@ class Device:
     properties: dict = field(default_factory=dict)
     connections: list = field(default_factory=list)
     advertising_reports: int = 0
+    identity: Identity = field(default_factory=Identity)
 
 
 @dataclass
@@ -93,6 +90,9 @@ class ConnectionTracker:
         self.events: list[Event] = []
         self.failed: list[Event] = []
         self._local_name = ""
+        self.extended_reports = 0  # LE Extended Advertising Reports seen, whatever the address
+        self._local_version: list[Fact] | None = None
+        self._unattributed: dict[int, list[Fact]] = {}  # facts of links whose peer is unknown
         self._cancelling = False  # the host asked to cancel a pending connection
 
     def device(self, addr, local=False):
@@ -100,6 +100,21 @@ class ConnectionTracker:
         if entry is None:
             entry = self.devices[addr] = Device(addr, local)
         return entry
+
+    def add_fact(self, connection, fact):
+        """Attribute a fact to the peer of a connection, or hold it until the peer is known."""
+        fact.connection = connection.number
+        if connection.peer:
+            self.device(connection.peer).identity.add(fact)
+        else:
+            self._unattributed.setdefault(connection.number, []).append(fact)
+
+    def flush_facts(self):
+        for number in list(self._unattributed):
+            peer = self.connections[number].peer
+            if peer:
+                for fact in self._unattributed.pop(number):
+                    self.device(peer).identity.add(fact)
 
     def log(self, packet, category, text, connection=None):
         event = Event(packet, category, text)
@@ -184,7 +199,7 @@ class ConnectionTracker:
 
     def _event(self, i, code, p):
         if code == 0x0E:
-            self._command_complete(u16(p, 1), p[3:])
+            self._command_complete(i, u16(p, 1), p[3:])
         elif code == 0x0F:
             if p[0] and u16(p, 2) in (0x0405, 0x200D, 0x2043):
                 self.failed.append(self.log(
@@ -194,6 +209,8 @@ class ConnectionTracker:
             return self._attach(i, self._open(i, p[0], u16(p, 1), address(p[3:9]), link))
         elif code == 0x2C and len(p) >= 9:
             return self._attach(i, self._open(i, p[0], u16(p, 1), address(p[3:9]), "SCO"))
+        elif code == 0x2F:
+            self._inquiry_result(i, p)
         elif code == 0x07 and len(p) >= 7 and not p[0]:
             self.device(address(p[1:7])).name = p[7:].split(b"\0")[0].decode("utf-8", "replace")
         elif code == 0x3E:
@@ -219,18 +236,26 @@ class ConnectionTracker:
             self.log(i, "Encryption", text, connection)
         elif code == 0x06:
             self.log(i, "Authentication", f"Authentication: {error_name(status)}", connection)
-        elif code == 0x0C and not status and connection.peer:
-            self.device(connection.peer).properties.update({
-                "LMP version": str(p[3]), "company": company(u16(p, 4)),
-                "LMP subversion": f"0x{u16(p, 6):04X}"})
+        elif code == 0x0C and not status:
+            self._remote_version(i, connection, p)
         return connection
+
+    def _remote_version(self, i, connection, p):
+        values = (("LMP version", version_name(p[3]), p[3:4], p[3], "Version"),
+                  ("company", company(u16(p, 4)), p[4:6], u16(p, 4), "Company Identifier"),
+                  ("LMP subversion", f"0x{u16(p, 6):04X}", p[6:8], u16(p, 6), "Subversion"))
+        for name, text, raw, number, decoded in values:
+            if connection.peer:
+                self.device(connection.peer).properties[name] = text
+            self.add_fact(connection, Fact("Controller Version", name, text, raw.hex(" "),
+                                           "Remote Version", "", i, number=number, target=decoded))
 
     def _attach(self, i, connection):
         if connection:
             connection.packets.append(i)
         return connection
 
-    def _command_complete(self, opcode, r):
+    def _command_complete(self, i, opcode, r):
         if opcode in (0x200E, 0x0408) and r and r[0]:
             self._cancelling = False  # the cancel itself was refused
         if not r or r[0]:
@@ -240,10 +265,19 @@ class ConnectionTracker:
             self.local.local = True
             self.local.name = self._local_name or self.local.name
         elif opcode == 0x1001 and len(r) >= 9:
-            self._version = {"HCI version": str(r[1]), "LMP version": str(r[4]),
-                             "company": company(u16(r, 5))}
+            values = (("HCI version", version_name(r[1]), r[1:2], r[1], "HCI Version"),
+                      ("LMP version", version_name(r[4]), r[4:5], r[4], "LMP Version"),
+                      ("company", company(u16(r, 5)), r[5:7], u16(r, 5), "Company Identifier"))
+            self._version = {name: text for name, text, *_ in values}
+            self._local_version = [
+                Fact("Controller Version", name, text, raw.hex(" "), "Local Version", "", i,
+                     number=number, target=decoded) for name, text, raw, number, decoded in values]
         if self.local and hasattr(self, "_version"):
             self.local.properties.update(self._version)
+        if self.local and self._local_version:
+            for fact in self._local_version:
+                self.local.identity.add(fact)
+            self._local_version = None
 
     def _le_event(self, i, sub, p):
         if sub in (0x01, 0x0A):
@@ -255,8 +289,8 @@ class ConnectionTracker:
                 connection.parameters.append((i, _timing(p, timing)))
                 connection.timing.append((i, *_timing_values(p, timing)))
             return self._attach(i, connection)
-        if sub == 0x02:
-            self._advertising(p)
+        if sub in (0x02, 0x0D):
+            (self._advertising if sub == 0x02 else self._extended_advertising)(i, p)
             return None
         offset = _LE_HANDLES.get(sub)
         if offset is None or len(p) < offset + 2:
@@ -270,22 +304,54 @@ class ConnectionTracker:
                 self.log(i, "Connection", "Parameters updated: " + _timing(p, 3), connection)
         return connection
 
-    def _advertising(self, p):
+    def _report(self, i, addr, address_type, data):
+        """One advertising report: count it, and take the name and identity-like fields."""
+        device = self.device(addr)
+        device.advertising_reports += 1
+        device.address_type = address_type
+        for ad_type, value, _ in ad_structures(data):
+            if ad_type in (0x08, 0x09):
+                device.name = value.decode("utf-8", "replace")
+        for name, text, raw, number, decoded in advertising_facts(data, COMPANIES):
+            device.identity.add(Fact("Advertising", name, text, raw.hex(" "), "advertising", "",
+                                     i, number=number, target=decoded))
+
+    def _advertising(self, i, p):
         offset = 1
         for _ in range(p[0] if p else 0):
             if offset + 9 > len(p):
                 return
-            device = self.device(address(p[offset + 2:offset + 8]))
-            device.advertising_reports += 1
-            device.address_type = "public" if p[offset + 1] == 0 else "random"
             length = p[offset + 8]
-            data, position = p[offset + 9:offset + 9 + length], 0
-            while position < len(data) and data[position]:
-                if data[position + 1:position + 2] in (b"\x08", b"\x09"):
-                    device.name = data[position + 2:position + 1 + data[position]].decode(
-                        "utf-8", "replace")
-                position += 1 + data[position]
+            self._report(i, address(p[offset + 2:offset + 8]),
+                         "public" if p[offset + 1] == 0 else "random",
+                         p[offset + 9:offset + 9 + length])
             offset += 10 + length
+
+    def _extended_advertising(self, i, p):
+        """LE Extended Advertising Report: a 24 byte header, then the data."""
+        offset = 1
+        for _ in range(p[0] if p else 0):
+            if offset + 24 > len(p):
+                return
+            length = p[offset + 23]
+            self.extended_reports += 1
+            if p[offset + 2] != 0xFF:  # 0xFF: anonymous, no address
+                kind = {0: "public", 1: "random"}.get(p[offset + 2], "resolved identity")
+                self._report(i, address(p[offset + 3:offset + 9]), kind,
+                             p[offset + 24:offset + 24 + length])
+            offset += 24 + length
+
+    def _inquiry_result(self, i, p):
+        """Extended Inquiry Result: the Device ID record of a BR/EDR device."""
+        if len(p) < 15 or p[0] < 1:
+            return
+        device = self.device(address(p[1:7]))
+        record = eir_device_id(p[15:])
+        if record is None:
+            return
+        for name, text, raw, number, decoded in pnp_values(record, COMPANIES, wide=True):
+            device.identity.add(Fact("EIR Device ID", name, text, raw.hex(" "), "EIR Device ID",
+                                     "", i, number=number, target="Device ID"))
 
     def label(self, number) -> str:
         """Handle, plus the connection's ordinal when there is more than one."""

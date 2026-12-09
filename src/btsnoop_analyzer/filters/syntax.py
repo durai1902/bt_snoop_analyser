@@ -18,6 +18,8 @@ FIELDS
   att.uuid             resolved UUID name or inferred role (== or contains)
   smp.code             e.g. 0x05
   device.address       XX:XX:XX:XX:XX:XX (== or !=)
+  device.vendor_id     vendor ID of the connection's peer, from its PnP ID or EIR Device ID
+  device.product_id    product ID of the peer, likewise; e.g. 0x00B8
   protocol             HCI, L2CAP, ATT, GATT, SMP, SDP, RFCOMM, AVDTP ...
   direction            in, out
   frame.number         packet number
@@ -47,4 +49,5 @@ EXAMPLES
   frame.time_relative >= 33 && frame.time_relative < 40
   protocol == GATT && !(att.opcode == 0x1B)
   atvv.status == truncated
+  device.vendor_id == 0x057A && att.opcode == 0x1B
 """

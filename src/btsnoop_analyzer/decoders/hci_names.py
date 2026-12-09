@@ -127,3 +127,9 @@ def event_name(key: int) -> str:
 
 def error_name(code: int) -> str:
     return ERROR_CODES.get(code, "Unknown error code")
+
+# Controller manufacturers seen so far; extend only from a supplied list
+COMPANIES = {0x0002: "Intel", 0x000A: "Qualcomm (CSR)", 0x000D: "Texas Instruments",
+             0x000F: "Broadcom", 0x001D: "Qualcomm", 0x0046: "MediaTek", 0x004C: "Apple",
+             0x0059: "Nordic Semiconductor", 0x005D: "Realtek", 0x0075: "Samsung",
+             0x00E0: "Google", 0x0211: "Telink"}

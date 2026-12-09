@@ -8,7 +8,7 @@ from ..analysis.statistics import Statistics
 from ..core.reader import DATALINK_NAMES
 from ..core.timestamps import format_timestamp
 from ..decoders import att
-from . import common
+from . import common, identity_export
 from .csv_exporter import issue_record
 
 MAX_EVENTS = 500
@@ -88,6 +88,16 @@ def _summary(capture):
           "before capture" if c.start is None else when(c.start),
           "not seen" if c.end is None else when(c.end), c.reason, len(c.packets))
          for c in tracker.connections])]
+    identity = identity_export.rows(capture)
+    if identity:
+        parts += ["<h2>Device identity</h2>",
+                  "<p>Each value with where it came from. Basis: confirmed by discovery, carried "
+                  "over from an earlier connection, or inferred from the shape of the value.</p>",
+                  _table(("Device", "Name", "Group", "Field", "Value", "Source", "Basis",
+                          "Handle", "Packet", "State"),
+                         [(r["device"], r["name"], r["group"], r["field"], r["value"],
+                           r["source"], r["basis"] or "-", r["handle"] or "-", r["packet"],
+                           r["state"]) for r in identity])]
     gatt_rows = []
     for (number, server), db in sorted(analysis.gatt.databases.items()):
         for attribute, packets in sorted(db.operations.items()):
