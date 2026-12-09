@@ -49,6 +49,21 @@ Filter syntax: [docs/FILTER_SYNTAX.md](docs/FILTER_SYNTAX.md), also under Help.
 - Relative times and durations ignore records with impossible timestamps, and skip wall
   clock steps (more than a day forward or a minute back). Both are listed as findings.
 
+## Capture from a device
+
+*File → Capture from device…* (`Ctrl+D`) fetches the snoop log of an Android device over
+adb. Enter an IP address (port 5555 unless given), a host name, a serial number or the model
+name of a connected device.
+
+1. **Start capture** (optional) turns on full snoop logging and restarts Bluetooth, which
+   begins a new log. Connected remotes disconnect briefly.
+2. Reproduce the problem.
+3. **Get log** saves the log to a file you choose and opens it.
+
+Needs `adb` on the PATH, debugging enabled on the device and a build that allows
+`adb root` (userdebug or eng); production builds do not let adb read the log. Only the
+current log is fetched, not `btsnoop_hci.log.last`. The file can contain link keys and voice.
+
 ## Issue analysis
 
 Each finding says what it rests on:

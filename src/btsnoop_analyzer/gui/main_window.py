@@ -11,6 +11,7 @@ from ..filters.syntax import SYNTAX
 from . import export_dialog
 from .bar_view import BarView
 from .bitrate_view import BitRateView
+from .capture_dialog import CaptureDialog
 from .common import mono_font
 from .grid_view import GridView
 from .packet_details import PacketView
@@ -57,6 +58,7 @@ class MainWindow(QMainWindow):
         self.options = Options()
         self.capture = None
         self._thread = self._loader = None
+        self.capture_dialog = None
         self.tabs = QTabWidget()
         self.tree = TreeTab(self.options)
         self.packets = PacketView(self.options)
@@ -84,6 +86,8 @@ class MainWindow(QMainWindow):
         bar = self.menuBar()
         file_menu = bar.addMenu("&File")
         file_menu.addAction("&Open…", QKeySequence.StandardKey.Open, self._choose_file)
+        file_menu.addAction("&Capture from device…", QKeySequence("Ctrl+D"),
+                            self._capture_from_device)
         file_menu.addAction("&Export…", QKeySequence("Ctrl+E"), self._export)
         file_menu.addSeparator()
         file_menu.addAction("E&xit", QKeySequence.StandardKey.Quit, self.close)
@@ -112,6 +116,15 @@ class MainWindow(QMainWindow):
         help_menu.addAction("&Filter syntax", self._filter_help)
         help_menu.addAction("&About", lambda: QMessageBox.about(
             self, TITLE, "Hierarchical Bluetooth HCI snoop log analyzer."))
+
+    def _capture_from_device(self):
+        if self.capture_dialog is None:  # kept, so the device name survives reopening
+            self.capture_dialog = CaptureDialog(self)
+            self.capture_dialog.captured.connect(self.open_file)
+        self.capture_dialog.status.clear()
+        self.capture_dialog.show()
+        self.capture_dialog.raise_()
+        self.capture_dialog.refresh()
 
     def _export(self):
         if not self.capture:
@@ -213,6 +226,8 @@ class MainWindow(QMainWindow):
         self.packets.show_subset(packets, description)
 
     def closeEvent(self, event):
+        if self.capture_dialog and self.capture_dialog.task:
+            self.capture_dialog.task.wait()  # every adb call has a timeout
         self.tree.audio.release()
         if self._thread:
             self._loader.cancel = True
